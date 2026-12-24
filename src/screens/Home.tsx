@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import { BudgetRing } from "../charts.tsx";
 import {
   SOURCE_LABELS,
-  WALLETS,
   catOf,
   daysInMonth,
   formatMonthLabel,
@@ -11,6 +10,7 @@ import {
   shiftMonth,
   walletOf,
   type Transaction,
+  type WalletDef,
   type WalletId,
 } from "../core.ts";
 
@@ -23,17 +23,21 @@ function formatDayHeading(txDate: string, today: string): string {
 export function Home({
   month,
   budgetSen,
+  wallets,
   transactions,
   onChangeMonth,
   onAdd,
   onOpenTx,
+  onManageWallets,
 }: {
   month: string;
   budgetSen: number;
+  wallets: WalletDef[];
   transactions: Transaction[];
   onChangeMonth: (month: string) => void;
   onAdd: (initialMode?: "hub" | "receipt" | "text" | "manual") => void;
   onOpenTx: (tx: Transaction) => void;
+  onManageWallets: () => void;
 }) {
   const [walletFilter, setWalletFilter] = useState<WalletId | null>(null);
   const my = nowMY();
@@ -45,10 +49,10 @@ export function Home({
 
   const walletTotals = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const w of WALLETS) map[w.id] = 0;
+    for (const w of wallets) map[w.id] = 0;
     for (const t of transactions) map[t.wallet] = (map[t.wallet] ?? 0) + t.amount_sen;
     return map;
-  }, [transactions]);
+  }, [transactions, wallets]);
 
   const filtered = useMemo(
     () => (walletFilter ? transactions.filter((t) => t.wallet === walletFilter) : transactions),
@@ -118,10 +122,12 @@ export function Home({
 
       <div className="row" style={{ margin: "6px 2px 6px" }}>
         <h2 style={{ margin: 0 }}>Wallets (Tap to filter)</h2>
-        <span className="small">4 primary</span>
+        <button className="link" style={{ fontSize: 12, padding: 0 }} onClick={onManageWallets}>
+          + Manage
+        </button>
       </div>
       <div className="wallets">
-        {WALLETS.filter((w) => w.primary).map((w) => (
+        {wallets.filter((w) => w.primary).map((w) => (
           <button
             key={w.id}
             className={`wcard ${walletFilter === w.id ? "active" : ""}`}
@@ -155,7 +161,7 @@ export function Home({
 
       {walletFilter && (
         <div className="filter-pill">
-          {walletOf(walletFilter).name}
+          {walletOf(walletFilter, wallets).name}
           <button aria-label="Clear filter" onClick={() => setWalletFilter(null)}>
             ×
           </button>
@@ -164,7 +170,7 @@ export function Home({
 
       {groups.length === 0 ? (
         <div className="card sub" style={{ textAlign: "center" }}>
-          No spending logged for {walletFilter ? walletOf(walletFilter).name : formatMonthLabel(month)} yet.
+          No spending logged for {walletFilter ? walletOf(walletFilter, wallets).name : formatMonthLabel(month)} yet.
         </div>
       ) : (
         groups.map((g) => (
@@ -173,7 +179,7 @@ export function Home({
               {formatDayHeading(g.date, my.date)}
             </div>
             {g.items.map((t) => {
-              const w = walletOf(t.wallet);
+              const w = walletOf(t.wallet, wallets);
               const c = catOf(t.category);
               return (
                 <button key={t.id} className="tx" onClick={() => onOpenTx(t)}>

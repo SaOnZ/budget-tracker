@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type InsightsData, type SettingsData } from "./api.ts";
-import { nowMY, type Transaction } from "./core.ts";
+import { WALLETS, nowMY, type Transaction, type WalletDef } from "./core.ts";
 import { Add } from "./screens/Add.tsx";
 import { AiChat } from "./screens/AiChat.tsx";
 import { Home } from "./screens/Home.tsx";
@@ -21,6 +21,7 @@ export function App() {
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
 
   const [month, setMonth] = useState(() => nowMY().month);
+  const [wallets, setWallets] = useState<WalletDef[]>(WALLETS);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [insights, setInsights] = useState<InsightsData | null>(null);
   const [settings, setSettings] = useState<SettingsData>({
@@ -35,11 +36,13 @@ export function App() {
   }, []);
 
   const loadData = useCallback(async (targetMonth: string) => {
-    const [txs, ins, set] = await Promise.all([
+    const [wList, txs, ins, set] = await Promise.all([
+      api.listWallets(),
       api.listTx(targetMonth),
       api.insights(targetMonth),
       api.getSettings(),
     ]);
+    setWallets(wList);
     setTransactions(txs);
     setInsights(ins);
     setSettings(set);
@@ -99,6 +102,7 @@ export function App() {
     content = (
       <TransactionDetail
         tx={editingTx}
+        wallets={wallets}
         onBack={() => setEditingTx(null)}
         onChanged={() => {
           setEditingTx(null);
@@ -111,6 +115,7 @@ export function App() {
     content = (
       <Add
         initialMode={addMode}
+        wallets={wallets}
         onCancel={() => setAddMode(null)}
         onSaved={(txDate) => {
           const savedMonth = txDate.slice(0, 7);
@@ -127,18 +132,21 @@ export function App() {
       <Home
         month={month}
         budgetSen={settings.monthly_budget_sen}
+        wallets={wallets}
         transactions={transactions}
         onChangeMonth={setMonth}
         onAdd={(mode = "hub") => setAddMode(mode)}
         onOpenTx={(tx) => setEditingTx(tx)}
+        onManageWallets={() => setTab("setup")}
       />
     );
   } else if (tab === "insights") {
-    content = <Insights insights={insights} transactions={transactions} />;
+    content = <Insights insights={insights} wallets={wallets} transactions={transactions} />;
   } else if (tab === "ai") {
     content = (
       <AiChat
         month={month}
+        wallets={wallets}
         aiConfirmWrite={settings.ai_confirm_write}
         onSaved={() => void loadData(month)}
         onToast={showToast}
@@ -148,10 +156,12 @@ export function App() {
     content = (
       <Setup
         settings={settings}
+        wallets={wallets}
         onSettingsChanged={(s) => {
           setSettings(s);
           void loadData(month);
         }}
+        onWalletsChanged={() => void loadData(month)}
         onLogout={() => void handleLogout()}
         onToast={showToast}
       />

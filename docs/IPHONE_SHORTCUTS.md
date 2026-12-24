@@ -13,7 +13,7 @@ Logs physical NFC/tap-to-pay Apple Pay purchases automatically the instant you t
 
 1. Open **Shortcuts** → **Automation** tab → **`+`**.
 2. Choose **Transaction** (under Wallet / Apple Pay).
-3. Select **Any Card** (or your Bank Rakyat / Bank Islam / MAE cards).
+3. Select **Any Card** (or your RHB / Bank Islam / MAE / custom cards).
 4. Set to **Run Immediately** (turn off *Notify When Run* if shown) → **Next** → **New Blank Automation**.
 5. Add **Get Details of Shortcut Input** (repeat 3 times):
    - Property: **Amount** → variable `Amount`
@@ -34,7 +34,7 @@ Logs physical NFC/tap-to-pay Apple Pay purchases automatically the instant you t
 ---
 
 ## 2. DuitNow QR / eWallet Screenshot AI (Share Sheet)
-Works with **MAE**, **TNG eWallet**, **Bank Rakyat**, **Bank Islam**, and paper receipts.
+Works with **MAE**, **TNG eWallet**, **RHB Bank**, **Bank Islam**, any custom wallet you add in Setup, and paper receipts.
 
 1. Open **Shortcuts** → **`+`** (name it `Log to DuitLog`).
 2. Tap shortcut settings (`ⓘ`) → Enable **Show in Share Sheet** → Accept **Images**.

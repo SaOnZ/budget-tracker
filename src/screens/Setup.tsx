@@ -7,16 +7,26 @@ import {
   type PasskeyItem,
   type SettingsData,
 } from "../api.ts";
-import { WALLETS, rm } from "../core.ts";
+import {
+  WALLET_COLORS,
+  WALLET_KIND_LABELS,
+  rm,
+  type WalletDef,
+  type WalletKind,
+} from "../core.ts";
 
 export function Setup({
   settings,
+  wallets,
   onSettingsChanged,
+  onWalletsChanged,
   onLogout,
   onToast,
 }: {
   settings: SettingsData;
+  wallets: WalletDef[];
   onSettingsChanged: (s: SettingsData) => void;
+  onWalletsChanged: () => void;
   onLogout: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -27,6 +37,12 @@ export function Setup({
   const [tokScope, setTokScope] = useState<ApiTokenItem["scope"]>("webhook_write");
   const [newToken, setNewToken] = useState<string | null>(null);
   const [passkeyLabel, setPasskeyLabel] = useState("My iPhone");
+
+  const [walletName, setWalletName] = useState("");
+  const [walletShort, setWalletShort] = useState("");
+  const [walletKind, setWalletKind] = useState<WalletKind>("bank");
+  const [walletColor, setWalletColor] = useState<string>(WALLET_COLORS[4]);
+
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -57,6 +73,44 @@ export function Setup({
       onToast(`Limit saved: ${rm(sen)}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save limit");
+    }
+  }
+
+  async function addWallet() {
+    const name = walletName.trim();
+    if (!name) {
+      setError("Enter a bank or e-wallet name");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api.createWallet({
+        name,
+        short: walletShort.trim() || name.split(/\s+/)[0].slice(0, 12),
+        kind: walletKind,
+        color: walletColor,
+        primary: true,
+      });
+      setWalletName("");
+      setWalletShort("");
+      onToast(`Added ${name}`);
+      onWalletsChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not add wallet");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeWallet(w: WalletDef) {
+    setError("");
+    try {
+      await api.deleteWallet(w.id);
+      onToast(`Removed ${w.name}`);
+      onWalletsChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not remove wallet");
     }
   }
 
@@ -150,15 +204,84 @@ export function Setup({
         </div>
       </div>
 
-      <h2>Active Wallets (Spending v1)</h2>
-      <div className="card tight">
-        <div className="chips">
-          {WALLETS.filter((w) => w.primary).map((w) => (
-            <span key={w.id} className="chip">
-              <span className="wdot" style={{ background: w.color }} />
-              {w.name}
-            </span>
-          ))}
+      <h2>Banks &amp; e-Wallets</h2>
+      <div className="card">
+        {wallets.map((w) => (
+          <div key={w.id} className="row" style={{ padding: "6px 0", borderBottom: "1px solid var(--line)" }}>
+            <div className="row-start">
+              <span className="wdot" style={{ background: w.color, width: 12, height: 12 }} />
+              <div>
+                <b style={{ fontSize: 13.5 }}>{w.name}</b>{" "}
+                <span className="tag">{WALLET_KIND_LABELS[w.kind] ?? w.kind}</span>
+              </div>
+            </div>
+            {w.id !== "cash" ? (
+              <button className="link" style={{ fontSize: 12.5 }} onClick={() => void removeWallet(w)}>
+                Remove
+              </button>
+            ) : (
+              <span className="small">Default</span>
+            )}
+          </div>
+        ))}
+
+        <div style={{ marginTop: 10 }}>
+          <label htmlFor="w-name" style={{ marginTop: 4 }}>
+            Add Bank, e-Wallet or Card
+          </label>
+          <input
+            id="w-name"
+            value={walletName}
+            onChange={(e) => setWalletName(e.target.value)}
+            placeholder="e.g. CIMB Bank, GXBank, GrabPay"
+            maxLength={40}
+          />
+          <div className="grid2">
+            <div>
+              <label htmlFor="w-short">Short label (optional)</label>
+              <input
+                id="w-short"
+                value={walletShort}
+                onChange={(e) => setWalletShort(e.target.value)}
+                placeholder="e.g. GXBank"
+                maxLength={12}
+              />
+            </div>
+            <div>
+              <label htmlFor="w-kind">Type</label>
+              <select
+                id="w-kind"
+                value={walletKind}
+                onChange={(e) => setWalletKind(e.target.value as WalletKind)}
+              >
+                <option value="bank">Bank</option>
+                <option value="ewallet">e-Wallet</option>
+                <option value="card">Card</option>
+              </select>
+            </div>
+          </div>
+          <label>Color</label>
+          <div className="row-start" style={{ gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+            {WALLET_COLORS.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                aria-label={`Color ${hex}`}
+                onClick={() => setWalletColor(hex)}
+                style={{
+                  width: 26,
+                  height: 26,
+                  borderRadius: "50%",
+                  background: hex,
+                  border: walletColor === hex ? "3px solid var(--ink)" : "2px solid transparent",
+                  cursor: "pointer",
+                }}
+              />
+            ))}
+          </div>
+          <button className="btn alt" disabled={busy || !walletName.trim()} onClick={() => void addWallet()}>
+            + Add Wallet
+          </button>
         </div>
       </div>
 

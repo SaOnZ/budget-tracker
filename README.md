@@ -2,7 +2,7 @@
 
 Private, **RM0/month**, high-security, AI-integrated Malaysian personal spending PWA built on **Cloudflare Workers + D1 + React 19 + Vite**.
 
-Tailored for everyday spending across **MAE Wallet**, **TNG eWallet**, **Bank Rakyat**, and **Bank Islam** (plus optional **Cash**), with:
+Tailored for everyday spending across **MAE Wallet**, **TNG eWallet**, **RHB Bank**, and **Bank Islam** (plus **Cash** and any custom bank/e-wallet/card you add in Setup), with:
 - **Apple Pay** real-time auto-logging via iOS Shortcuts (`POST /api/webhook/apple-pay`)
 - **DuitNow QR / receipt screenshot AI extraction** via Share Sheet or in-app upload (`POST /api/webhook/receipt`)
 - **Bank alert email sync** via free Gmail Apps Script (`POST /api/webhook/email`)

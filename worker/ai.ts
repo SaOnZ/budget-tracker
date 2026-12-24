@@ -1,7 +1,7 @@
 import {
   CATEGORY_IDS,
   MAX_AMOUNT_SEN,
-  WALLET_IDS,
+  WALLETS,
   inferCategory,
   inferWalletFromCard,
   isDate,
@@ -15,30 +15,52 @@ import {
   type SourceId,
   type Transaction,
   type TransactionInput,
+  type WalletDef,
   type WalletId,
 } from "../src/core.ts";
 import type { Env } from "./index.ts";
 
-const EXTRACT_PROMPT = `You extract a single spending expense for a Malaysian personal budget tracker (currency MYR / RM).
+function buildWalletHints(wallets: WalletDef[]): { enumStr: string; hints: string } {
+  const enumStr = wallets.map((w) => `"${w.id}"`).join(" | ");
+  const lines = wallets.map((w) => {
+    const extra =
+      w.id === "mae"
+        ? " / Maybank / DuitNow from MAE"
+        : w.id === "tng"
+        ? " / Touch 'n Go / RFID"
+        : w.id === "rhb"
+        ? " / RHB"
+        : w.id === "islam"
+        ? " / BIMB / GO"
+        : w.id === "cash"
+        ? " / Tunai"
+        : "";
+    return `- ${w.name} (${w.kind}${extra}) -> "${w.id}"`;
+  });
+  return { enumStr, hints: lines.join("\n") };
+}
+
+function buildExtractPrompt(wallets: WalletDef[]): string {
+  const { enumStr, hints } = buildWalletHints(wallets);
+  return `You extract a single spending expense for a Malaysian personal budget tracker (currency MYR / RM).
 Never invent account numbers or personal info. Reply with JSON ONLY:
 {
   "amount_rm": number,
   "merchant": string,
-  "wallet": "mae" | "tng" | "rakyat" | "islam" | "cash",
+  "wallet": ${enumStr},
   "category": "food" | "groceries" | "transport" | "bills" | "shopping" | "health" | "entertainment" | "transfers" | "other",
   "tx_date": "YYYY-MM-DD",
   "tx_time": "HH:MM",
   "note": string
 }
 Wallet hints:
-- Maybank / MAE / DuitNow from MAE -> "mae"
-- Touch 'n Go / TNG eWallet / RFID -> "tng"
-- Bank Rakyat / BKRM / iRakyat -> "rakyat"
-- Bank Islam / BIMB / GO -> "islam"
-- Cash / Tunai -> "cash"
-If wallet is unclear, default to "mae". If date/time is missing, use the provided current Malaysia date/time. Keep note short (max 80 chars, no account numbers).`;
+${hints}
+If wallet is unclear, default to "${wallets[0]?.id ?? "mae"}". If date/time is missing, use the provided current Malaysia date/time. Keep note short (max 80 chars, no account numbers).`;
+}
 
-const CHAT_PROMPT = `You are DuitLog, a helpful Malaysian personal spending assistant.
+function buildChatPrompt(wallets: WalletDef[]): string {
+  const { enumStr } = buildWalletHints(wallets);
+  return `You are DuitLog, a helpful Malaysian personal spending assistant.
 You receive a JSON summary of the user's monthly spending (MYR / RM). Never ask for or repeat bank account numbers or passwords.
 Reply with JSON ONLY:
 {
@@ -46,7 +68,7 @@ Reply with JSON ONLY:
   "proposal": null | {
     "amount_rm": number,
     "merchant": string,
-    "wallet": "mae" | "tng" | "rakyat" | "islam" | "cash",
+    "wallet": ${enumStr},
     "category": "food" | "groceries" | "transport" | "bills" | "shopping" | "health" | "entertainment" | "transfers" | "other",
     "tx_date": "YYYY-MM-DD",
     "tx_time": "HH:MM",
@@ -54,6 +76,7 @@ Reply with JSON ONLY:
   }
 }
 Set "proposal" ONLY when the user explicitly asks to log/add/record a new expense with an amount. Otherwise keep "proposal": null. Be concise, friendly, and accurate with exact RM numbers from the summary.`;
+}
 
 function parseJsonLoose(raw: string): any {
   const trimmed = raw.trim();
@@ -62,7 +85,12 @@ function parseJsonLoose(raw: string): any {
   return JSON.parse(candidate);
 }
 
-function normalizeAiDraft(raw: any, defaultSource: SourceId, fallbackNow = nowMY()): TransactionInput | null {
+function normalizeAiDraft(
+  raw: any,
+  defaultSource: SourceId,
+  wallets: WalletDef[],
+  fallbackNow = nowMY()
+): TransactionInput | null {
   if (!raw || typeof raw !== "object") return null;
   const amount_sen =
     typeof raw.amount_sen === "number"
@@ -76,9 +104,10 @@ function normalizeAiDraft(raw: any, defaultSource: SourceId, fallbackNow = nowMY
       : "";
   if (!merchant) return null;
 
-  const wallet: WalletId = WALLET_IDS.includes(raw.wallet)
+  const validIds = wallets.map((w) => w.id);
+  const wallet: WalletId = validIds.includes(raw.wallet)
     ? raw.wallet
-    : inferWalletFromCard(String(raw.wallet ?? ""));
+    : inferWalletFromCard(String(raw.wallet ?? ""), wallets);
   const category: CategoryId = CATEGORY_IDS.includes(raw.category)
     ? raw.category
     : inferCategory(merchant + " " + String(raw.note ?? ""));
@@ -172,23 +201,25 @@ async function callWorkersAi(env: Env, systemPrompt: string, userText: string, i
 
 export async function extractExpense(
   env: Env,
-  input: { image?: string; text?: string; source?: SourceId }
+  input: { image?: string; text?: string; source?: SourceId; wallets?: WalletDef[] }
 ): Promise<{ draft: TransactionInput; provider: string }> {
+  const wallets = input.wallets?.length ? input.wallets : WALLETS;
+  const extractPrompt = buildExtractPrompt(wallets);
   const now = nowMY();
   const safeText = input.text ? stripPii(input.text).slice(0, 1500) : "";
   const defaultSource: SourceId = input.source ?? (input.image ? "receipt_ai" : "text_ai");
   const prompt = `Current Malaysia date/time: ${now.date} ${now.time}.\n${safeText || "Extract the expense from this receipt/DuitNow screenshot."}`;
 
   const providers: Array<[string, () => Promise<string>]> = [
-    ["gemini", () => callGemini(env, EXTRACT_PROMPT, prompt, input.image)],
-    ["groq", () => callGroq(env, EXTRACT_PROMPT, prompt, input.image)],
-    ["workers-ai", () => callWorkersAi(env, EXTRACT_PROMPT, prompt, input.image)],
+    ["gemini", () => callGemini(env, extractPrompt, prompt, input.image)],
+    ["groq", () => callGroq(env, extractPrompt, prompt, input.image)],
+    ["workers-ai", () => callWorkersAi(env, extractPrompt, prompt, input.image)],
   ];
 
   for (const [name, fn] of providers) {
     try {
       const raw = await fn();
-      const draft = normalizeAiDraft(parseJsonLoose(raw), defaultSource, now);
+      const draft = normalizeAiDraft(parseJsonLoose(raw), defaultSource, wallets, now);
       if (draft) return { draft, provider: name };
     } catch (err) {
       console.error(`AI provider ${name} failed:`, String(err));
@@ -196,7 +227,7 @@ export async function extractExpense(
   }
 
   if (safeText) {
-    const heuristic = parseExpenseText(safeText, now);
+    const heuristic = parseExpenseText(safeText, now, wallets);
     if (heuristic) {
       heuristic.source = defaultSource;
       return { draft: heuristic, provider: "local-parser" };
@@ -216,11 +247,12 @@ function localBudgetReply(
     by_category: Record<string, number>;
     tx_count: number;
   },
-  recentTx: Transaction[]
+  recentTx: Transaction[],
+  wallets: WalletDef[]
 ): { reply: string; proposal: TransactionInput | null } {
   const low = message.toLowerCase();
   if (/\b(log|add|spent|bayar|beli|record)\b/.test(low) && /\d/.test(low)) {
-    const parsed = parseExpenseText(message);
+    const parsed = parseExpenseText(message, nowMY(), wallets);
     if (parsed) {
       parsed.source = "ai_chat";
       return {
@@ -237,9 +269,13 @@ function localBudgetReply(
       proposal: null,
     };
   }
-  if (/(wallet|bank|mae|tng|rakyat|islam|most)/.test(low)) {
+  const hasWalletWord =
+    /(wallet|bank|mae|tng|rhb|islam|most|ewallet)/.test(low) ||
+    wallets.some((w) => low.includes(w.short.toLowerCase()) || low.includes(w.name.toLowerCase()));
+  if (hasWalletWord) {
     const ranked = Object.entries(summary.by_wallet).sort((a, b) => b[1] - a[1]);
-    const lines = ranked.map(([id, sen]) => `• ${id.toUpperCase()}: ${rm(sen)}`).join("\n");
+    const nameMap = Object.fromEntries(wallets.map((w) => [w.id, w.name]));
+    const lines = ranked.map(([id, sen]) => `• ${nameMap[id] ?? id.toUpperCase()}: ${rm(sen)}`).join("\n");
     return {
       reply: `Wallet breakdown for ${summary.month}:\n${lines}`,
       proposal: null,
@@ -267,8 +303,11 @@ export async function chatWithBudget(
       tx_count: number;
     };
     recentTx: Transaction[];
+    wallets?: WalletDef[];
   }
 ): Promise<{ reply: string; proposal: TransactionInput | null; provider: string }> {
+  const wallets = input.wallets?.length ? input.wallets : WALLETS;
+  const chatPrompt = buildChatPrompt(wallets);
   const safeMsg = stripPii(input.message).slice(0, 1000);
   const now = nowMY();
   const compactRecent = input.recentTx.slice(0, 15).map((t) => ({
@@ -286,16 +325,16 @@ export async function chatWithBudget(
   });
 
   const providers: Array<[string, () => Promise<string>]> = [
-    ["gemini", () => callGemini(env, CHAT_PROMPT, payload)],
-    ["groq", () => callGroq(env, CHAT_PROMPT, payload)],
-    ["workers-ai", () => callWorkersAi(env, CHAT_PROMPT, payload)],
+    ["gemini", () => callGemini(env, chatPrompt, payload)],
+    ["groq", () => callGroq(env, chatPrompt, payload)],
+    ["workers-ai", () => callWorkersAi(env, chatPrompt, payload)],
   ];
 
   for (const [name, fn] of providers) {
     try {
       const raw = parseJsonLoose(await fn());
       if (typeof raw?.reply === "string" && raw.reply.trim()) {
-        const proposal = raw.proposal ? normalizeAiDraft(raw.proposal, "ai_chat", now) : null;
+        const proposal = raw.proposal ? normalizeAiDraft(raw.proposal, "ai_chat", wallets, now) : null;
         return { reply: raw.reply.trim().slice(0, 1500), proposal, provider: name };
       }
     } catch (err) {
@@ -303,5 +342,5 @@ export async function chatWithBudget(
     }
   }
 
-  return { ...localBudgetReply(safeMsg, input.summary, input.recentTx), provider: "local-summary" };
+  return { ...localBudgetReply(safeMsg, input.summary, input.recentTx, wallets), provider: "local-summary" };
 }

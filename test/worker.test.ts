@@ -176,18 +176,18 @@ describe("transactions & AES-256-GCM encryption", () => {
         tx_date: "2026-12-24",
         tx_time: "09:15",
         amount_sen: 1650,
-        wallet: "rakyat",
+        wallet: "rhb",
         category: "food",
         merchant: "Updated Cafe",
         note: "Edited",
       })
     ).json();
     expect(updated.amount_sen).toBe(1650);
-    expect(updated.wallet).toBe("rakyat");
+    expect(updated.wallet).toBe("rhb");
 
     const ins: any = await (await req("/api/insights?month=2026-12")).json();
     expect(ins.total_sen).toBe(1650);
-    expect(ins.by_wallet.rakyat).toBe(1650);
+    expect(ins.by_wallet.rhb).toBe(1650);
 
     const audit: any = await (await req("/api/audit")).json();
     expect(audit.some((a: any) => a.action === "create")).toBe(true);
@@ -202,7 +202,7 @@ describe("transactions & AES-256-GCM encryption", () => {
       tx_date: "2026-12-24",
       tx_time: "10:00",
       amount_sen: 5000,
-      wallet: "rakyat",
+      wallet: "rhb",
       category: "transport",
       merchant: "Petronas",
       note: "Fuel",
@@ -229,7 +229,7 @@ describe("write-only webhooks & deduplication", () => {
     const payload = {
       amount: "22.50",
       merchant: "FamilyMart KL Sentral",
-      card_or_pass: "Bank Rakyat Debit",
+      card_or_pass: "RHB Bank Debit",
       timestamp: "2026-12-24T12:04:00+08:00",
     };
 
@@ -255,7 +255,7 @@ describe("write-only webhooks & deduplication", () => {
 
     const list: any = await (await req("/api/transactions?month=2026-12")).json();
     expect(list).toHaveLength(1);
-    expect(list[0].wallet).toBe("rakyat");
+    expect(list[0].wallet).toBe("rhb");
     expect(list[0].source).toBe("apple_pay");
 
     // Revoking token immediately blocks further writes
@@ -263,6 +263,57 @@ describe("write-only webhooks & deduplication", () => {
     expect(
       (await req("/api/webhook/apple-pay", "POST", payload, { authorization: `Bearer ${tok.token}` }, "")).status
     ).toBe(401);
+  });
+});
+
+describe("custom banks & e-wallets", () => {
+  it("supports creating, using in webhooks/insights, blocking delete while used, and removing once empty", async () => {
+    const initial: any = await (await req("/api/wallets")).json();
+    expect(initial.some((w: any) => w.id === "rhb" && w.name === "RHB Bank")).toBe(true);
+    expect(initial.some((w: any) => w.id === "rakyat")).toBe(false);
+
+    const created: any = await (
+      await req("/api/wallets", "POST", {
+        name: "GXBank",
+        short: "GXBank",
+        kind: "bank",
+        color: "#7c3aed",
+      })
+    ).json();
+    expect(created.id).toBe("gxbank");
+
+    // Apple Pay webhook automatically matches the new custom wallet
+    const tok: any = await (
+      await req("/api/tokens", "POST", { label: "Shortcut", scope: "webhook_write" })
+    ).json();
+    const hook: any = await (
+      await req(
+        "/api/webhook/apple-pay",
+        "POST",
+        {
+          amount: "19.90",
+          merchant: "Zus Coffee",
+          card_or_pass: "GXBank Debit Card",
+          timestamp: "2026-12-24T13:00:00+08:00",
+        },
+        { authorization: `Bearer ${tok.token}` },
+        ""
+      )
+    ).json();
+    expect(hook.ok).toBe(true);
+
+    const ins: any = await (await req("/api/insights?month=2026-12")).json();
+    expect(ins.by_wallet.gxbank).toBe(1990);
+
+    // Deleting a wallet with transactions returns 409 Conflict
+    expect((await req("/api/wallets/gxbank", "DELETE")).status).toBe(409);
+
+    // Deleting the transaction frees the wallet for removal
+    expect((await req(`/api/transactions/${hook.id}`, "DELETE")).status).toBe(200);
+    expect((await req("/api/wallets/gxbank", "DELETE")).status).toBe(200);
+
+    // Cash fallback cannot be removed
+    expect((await req("/api/wallets/cash", "DELETE")).status).toBe(400);
   });
 });
 

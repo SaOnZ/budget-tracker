@@ -1,4 +1,5 @@
-export type WalletId = "mae" | "tng" | "rakyat" | "islam" | "cash";
+export type WalletId = string;
+export type WalletKind = "bank" | "ewallet" | "card" | "cash";
 export type CategoryId =
   | "food"
   | "groceries"
@@ -23,6 +24,15 @@ export interface WalletDef {
   id: WalletId;
   name: string;
   short: string;
+  kind: WalletKind;
+  color: string;
+  primary: boolean;
+}
+
+export interface WalletInput {
+  name: string;
+  short: string;
+  kind: WalletKind;
   color: string;
   primary: boolean;
 }
@@ -61,12 +71,32 @@ export interface TransactionInput {
   source: SourceId;
 }
 
+export const WALLET_KINDS: readonly WalletKind[] = ["bank", "ewallet", "card", "cash"];
+
+export const WALLET_KIND_LABELS: Record<WalletKind, string> = {
+  bank: "Bank",
+  ewallet: "e-Wallet",
+  card: "Card",
+  cash: "Cash",
+};
+
+export const WALLET_COLORS: readonly string[] = [
+  "#0891b2",
+  "#ca8a04",
+  "#2563eb",
+  "#be123c",
+  "#16a34a",
+  "#7c3aed",
+  "#ea580c",
+  "#db2777",
+];
+
 export const WALLETS: WalletDef[] = [
-  { id: "mae", name: "MAE Wallet", short: "MAE", color: "#ca8a04", primary: true },
-  { id: "tng", name: "TNG eWallet", short: "TNG", color: "#2563eb", primary: true },
-  { id: "rakyat", name: "Bank Rakyat", short: "B.Rakyat", color: "#ea580c", primary: true },
-  { id: "islam", name: "Bank Islam", short: "B.Islam", color: "#be123c", primary: true },
-  { id: "cash", name: "Cash", short: "Cash", color: "#64748b", primary: false },
+  { id: "mae", name: "MAE Wallet", short: "MAE", kind: "ewallet", color: "#ca8a04", primary: true },
+  { id: "tng", name: "TNG eWallet", short: "TNG", kind: "ewallet", color: "#2563eb", primary: true },
+  { id: "rhb", name: "RHB Bank", short: "RHB", kind: "bank", color: "#0891b2", primary: true },
+  { id: "islam", name: "Bank Islam", short: "B.Islam", kind: "bank", color: "#be123c", primary: true },
+  { id: "cash", name: "Cash", short: "Cash", kind: "cash", color: "#64748b", primary: false },
 ];
 
 export const CATEGORIES: CategoryDef[] = [
@@ -81,7 +111,7 @@ export const CATEGORIES: CategoryDef[] = [
   { id: "other", name: "Other", icon: "📦", color: "#64748b" },
 ];
 
-export const WALLET_IDS: readonly WalletId[] = WALLETS.map((w) => w.id);
+export const WALLET_IDS: readonly string[] = WALLETS.map((w) => w.id);
 export const CATEGORY_IDS: readonly CategoryId[] = CATEGORIES.map((c) => c.id);
 export const SOURCE_IDS: readonly SourceId[] = [
   "manual",
@@ -107,8 +137,52 @@ export const SOURCE_LABELS: Record<SourceId, string> = {
 
 export const MAX_AMOUNT_SEN = 100_000_000; // RM 1,000,000.00 safety ceiling
 
-export const walletOf = (id: string): WalletDef =>
-  WALLETS.find((w) => w.id === id) ?? WALLETS[4];
+export function isValidWalletId(v: unknown): v is string {
+  return typeof v === "string" && /^[a-z0-9][a-z0-9_-]{1,31}$/.test(v);
+}
+
+export function slugifyWalletId(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24);
+  if (base.length >= 2) return base;
+  return `wallet-${Date.now().toString(36).slice(-4)}`;
+}
+
+export function validateWalletInput(
+  raw: any
+): { ok: true; data: WalletInput } | { ok: false; error: string } {
+  if (!raw || typeof raw !== "object") return { ok: false, error: "Invalid wallet body" };
+  const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 40) : "";
+  if (!name) return { ok: false, error: "Wallet name is required" };
+
+  const rawShort = typeof raw.short === "string" ? raw.short.trim() : "";
+  const short = (rawShort || name.split(/\s+/)[0] || name).slice(0, 12);
+
+  const kind: WalletKind = WALLET_KINDS.includes(raw.kind) ? raw.kind : "bank";
+  const color =
+    typeof raw.color === "string" && /^#[0-9a-fA-F]{6}$/.test(raw.color.trim())
+      ? raw.color.trim().toLowerCase()
+      : WALLET_COLORS[0];
+  const primary = typeof raw.primary === "boolean" ? raw.primary : true;
+
+  return { ok: true, data: { name, short, kind, color, primary } };
+}
+
+export function walletOf(id: string, wallets: WalletDef[] = WALLETS): WalletDef {
+  const found = wallets.find((w) => w.id === id) ?? WALLETS.find((w) => w.id === id);
+  if (found) return found;
+  return {
+    id,
+    name: id.toUpperCase(),
+    short: id.slice(0, 8),
+    kind: "bank",
+    color: "#64748b",
+    primary: false,
+  };
+}
 
 export const catOf = (id: string): CategoryDef =>
   CATEGORIES.find((c) => c.id === id) ?? CATEGORIES[8];
@@ -196,14 +270,39 @@ export function stripPii(text: string): string {
     .trim();
 }
 
-export function inferWalletFromCard(label: string): WalletId {
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function inferWalletFromCard(label: string, wallets: WalletDef[] = WALLETS): WalletId {
   const low = label.toLowerCase();
-  if (/(rakyat|b\.?\s*rakyat|bkrm)/.test(low)) return "rakyat";
-  if (/(islam|b\.?\s*islam|bimb)/.test(low)) return "islam";
+
+  // 1. Check dynamic user-configured wallets first (longest names win so "Bank Islam" beats "Bank")
+  const candidates = [...wallets].sort((a, b) => b.name.length - a.name.length);
+  for (const w of candidates) {
+    const nameLow = w.name.toLowerCase().trim();
+    const shortLow = w.short.toLowerCase().trim();
+    const idLow = w.id.toLowerCase().trim();
+    if (nameLow.length >= 2 && new RegExp(`\\b${escapeRegExp(nameLow)}\\b`).test(low)) return w.id;
+    if (shortLow.length >= 2 && new RegExp(`\\b${escapeRegExp(shortLow)}\\b`).test(low)) return w.id;
+    if (idLow.length >= 3 && new RegExp(`\\b${escapeRegExp(idLow)}\\b`).test(low)) return w.id;
+  }
+
+  // 2. Built-in Malaysian aliases
+  if (/(?:\brhb\b|rhb\s*bank)/.test(low) && wallets.some((w) => w.id === "rhb")) return "rhb";
+  if (/(bank\s*islam|b\.?\s*islam|bimb)/.test(low) && wallets.some((w) => w.id === "islam")) return "islam";
+  if (/(tng|touch\s*n\s*go|touch\s*&\s*go|ewallet|rfid)/.test(low) && wallets.some((w) => w.id === "tng")) return "tng";
+  if (/(mae|maybank|m2u)/.test(low) && wallets.some((w) => w.id === "mae")) return "mae";
+  if (/(cash|tunai)/.test(low) && wallets.some((w) => w.id === "cash")) return "cash";
+
+  // Fallback to default alias even if custom list omitted it
+  if (/(?:\brhb\b|rhb\s*bank)/.test(low)) return "rhb";
+  if (/(bank\s*islam|b\.?\s*islam|bimb)/.test(low)) return "islam";
   if (/(tng|touch\s*n\s*go|touch\s*&\s*go|ewallet|rfid)/.test(low)) return "tng";
   if (/(mae|maybank|m2u)/.test(low)) return "mae";
   if (/(cash|tunai)/.test(low)) return "cash";
-  return "mae";
+
+  return wallets[0]?.id ?? "mae";
 }
 
 export function inferCategory(text: string): CategoryId {
@@ -219,7 +318,11 @@ export function inferCategory(text: string): CategoryId {
   return "other";
 }
 
-export function parseExpenseText(raw: string, fallbackNow = nowMY()): TransactionInput | null {
+export function parseExpenseText(
+  raw: string,
+  fallbackNow = nowMY(),
+  wallets: WalletDef[] = WALLETS
+): TransactionInput | null {
   const cleaned = stripPii(raw).slice(0, 500);
   if (!cleaned) return null;
 
@@ -231,14 +334,24 @@ export function parseExpenseText(raw: string, fallbackNow = nowMY()): Transactio
   const amount_sen = amtMatch ? parseRmToSen(amtMatch[1]) : 0;
   if (amount_sen <= 0 || amount_sen > MAX_AMOUNT_SEN) return null;
 
-  const wallet = inferWalletFromCard(cleaned);
+  const wallet = inferWalletFromCard(cleaned, wallets);
   const category = inferCategory(cleaned);
+  const matchedWallet = walletOf(wallet, wallets);
 
   let merchant = cleaned
     .replace(/(?:rm|myr)\s*\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?/gi, " ")
     .replace(/\d{1,6}(?:\.\d{1,2})?\s*(?:rm|myr|ringgit)/gi, " ")
     .replace(/\b\d+(?:\.\d{1,2})?\b/g, " ")
-    .replace(/\b(pakai|guna|using|via|with|from|bank\s*rakyat|bank\s*islam|bimb|bkrm|maybank|mae|tng|ewallet|touch\s*n\s*go|cash|tunai|rm|myr|log|spent|bayar|beli|isi|topup|top\s*up|add|record|at|di|ke|for|on|my|i|just|paid|bought)\b/gi, " ")
+    .replace(/\b(pakai|guna|using|via|with|from|rhb\s*bank|rhb|bank\s*islam|bimb|maybank|mae|tng|ewallet|touch\s*n\s*go|cash|tunai|rm|myr|log|spent|bayar|beli|isi|topup|top\s*up|add|record|at|di|ke|for|on|my|i|just|paid|bought)\b/gi, " ");
+
+  if (matchedWallet.name.length >= 2) {
+    merchant = merchant.replace(new RegExp(`\\b${escapeRegExp(matchedWallet.name)}\\b`, "gi"), " ");
+  }
+  if (matchedWallet.short.length >= 2) {
+    merchant = merchant.replace(new RegExp(`\\b${escapeRegExp(matchedWallet.short)}\\b`, "gi"), " ");
+  }
+
+  merchant = merchant
     .replace(/[^\p{L}\p{N}\s'&.-]/gu, " ")
     .replace(/\s+/g, " ")
     .trim()
@@ -261,7 +374,8 @@ export function parseExpenseText(raw: string, fallbackNow = nowMY()): Transactio
 
 export function validateTransactionInput(
   raw: any,
-  defaultSource: SourceId = "manual"
+  defaultSource: SourceId = "manual",
+  allowedWalletIds?: readonly string[]
 ): { ok: true; data: TransactionInput } | { ok: false; error: string } {
   if (!raw || typeof raw !== "object") return { ok: false, error: "Invalid transaction body" };
   const amount_sen = Number(raw.amount_sen);
@@ -272,7 +386,10 @@ export function validateTransactionInput(
   if (!isDate(tx_date)) return { ok: false, error: "Invalid date (expected YYYY-MM-DD)" };
   const tx_time = raw.tx_time;
   if (!isTime(tx_time)) return { ok: false, error: "Invalid time (expected HH:MM)" };
-  if (!WALLET_IDS.includes(raw.wallet)) return { ok: false, error: "Invalid wallet" };
+  const walletOk = allowedWalletIds
+    ? allowedWalletIds.includes(raw.wallet)
+    : isValidWalletId(raw.wallet);
+  if (!walletOk) return { ok: false, error: "Invalid wallet" };
   if (!CATEGORY_IDS.includes(raw.category)) return { ok: false, error: "Invalid category" };
 
   const merchant = typeof raw.merchant === "string" ? raw.merchant.trim().slice(0, 120) : "";
@@ -294,7 +411,7 @@ export function safeCsvCell(value: unknown): string {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
-export function transactionsToCsv(list: Transaction[]): string {
+export function transactionsToCsv(list: Transaction[], wallets: WalletDef[] = WALLETS): string {
   const header = ["Date", "Time", "Merchant", "Category", "Wallet", "Amount_RM", "Source", "Note", "Audit_ID"];
   const rows = list.map((t) =>
     [
@@ -302,7 +419,7 @@ export function transactionsToCsv(list: Transaction[]): string {
       t.tx_time,
       t.merchant,
       catOf(t.category).name,
-      walletOf(t.wallet).name,
+      walletOf(t.wallet, wallets).name,
       (t.amount_sen / 100).toFixed(2),
       SOURCE_LABELS[t.source] ?? t.source,
       t.note,

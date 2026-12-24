@@ -1,12 +1,17 @@
 import {
   CATEGORY_IDS,
-  WALLET_IDS,
+  WALLETS,
   daysInMonth,
+  isValidWalletId,
   nowMY,
   shiftMonth,
+  slugifyWalletId,
   type SourceId,
   type Transaction,
   type TransactionInput,
+  type WalletDef,
+  type WalletInput,
+  type WalletKind,
 } from "../src/core.ts";
 import { decryptField, encryptField, randomHex, sha256Hex } from "./crypto.ts";
 import type { Env } from "./index.ts";
@@ -136,6 +141,68 @@ async function decryptRow(env: Env, row: any): Promise<Transaction> {
   };
 }
 
+export async function listWallets(env: Env): Promise<WalletDef[]> {
+  const rows = await all(
+    env,
+    "SELECT id, name, short, kind, color, is_primary FROM wallets ORDER BY is_primary DESC, sort_order ASC, created_at ASC"
+  );
+  if (!rows.length) return WALLETS;
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    short: r.short,
+    kind: r.kind as WalletKind,
+    color: r.color,
+    primary: Boolean(r.is_primary),
+  }));
+}
+
+export async function createWallet(env: Env, input: WalletInput): Promise<WalletDef> {
+  const existing = new Set((await all(env, "SELECT id FROM wallets")).map((r) => String(r.id)));
+  const base = slugifyWalletId(input.name);
+  let id = base;
+  let n = 2;
+  while (existing.has(id)) {
+    id = `${base.slice(0, 26)}-${n++}`;
+  }
+  const maxOrderRow = (await all(env, "SELECT COALESCE(MAX(sort_order), 10) AS mx FROM wallets WHERE is_primary = 1"))[0];
+  const sortOrder = input.primary ? Number(maxOrderRow?.mx ?? 10) + 1 : 98;
+  await run(
+    env,
+    "INSERT INTO wallets (id, name, short, kind, color, is_primary, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    id,
+    input.name,
+    input.short,
+    input.kind,
+    input.color,
+    input.primary ? 1 : 0,
+    sortOrder,
+    Date.now()
+  );
+  await writeAudit(env, "wallet_create", "manual", null, `${id}:${input.kind}:${input.name}`);
+  return { id, ...input };
+}
+
+export async function deleteWallet(
+  env: Env,
+  id: string
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  if (id === "cash") return { ok: false, status: 400, error: "Cash fallback wallet cannot be removed" };
+  const found = (await all(env, "SELECT id, name FROM wallets WHERE id = ?", id))[0];
+  if (!found) return { ok: false, status: 404, error: "Wallet not found" };
+  const used = Number((await all(env, "SELECT COUNT(*) AS cnt FROM transactions WHERE wallet = ?", id))[0]?.cnt ?? 0);
+  if (used > 0) {
+    return {
+      ok: false,
+      status: 409,
+      error: "Wallet has existing transactions. Reassign or delete them first.",
+    };
+  }
+  await run(env, "DELETE FROM wallets WHERE id = ?", id);
+  await writeAudit(env, "wallet_delete", "manual", null, `${id}:${found.name}`);
+  return { ok: true };
+}
+
 export async function listTransactions(
   env: Env,
   opts: { month?: string; wallet?: string; category?: string; limit?: number } = {}
@@ -146,7 +213,7 @@ export async function listTransactions(
     where.push("tx_date LIKE ?");
     args.push(`${opts.month}-%`);
   }
-  if (opts.wallet && WALLET_IDS.includes(opts.wallet as any)) {
+  if (opts.wallet && isValidWalletId(opts.wallet)) {
     where.push("wallet = ?");
     args.push(opts.wallet);
   }
@@ -279,13 +346,16 @@ export async function deleteTransaction(env: Env, id: string): Promise<boolean> 
 }
 
 export async function getInsights(env: Env, month: string) {
-  const settings = await getSettings(env);
-  const rows = await all(
-    env,
-    "SELECT tx_date, amount_sen, wallet, category FROM transactions WHERE tx_date LIKE ?",
-    `${month}-%`
-  );
-  const by_wallet: Record<string, number> = Object.fromEntries(WALLET_IDS.map((w) => [w, 0]));
+  const [settings, wallets, rows] = await Promise.all([
+    getSettings(env),
+    listWallets(env),
+    all(
+      env,
+      "SELECT tx_date, amount_sen, wallet, category FROM transactions WHERE tx_date LIKE ?",
+      `${month}-%`
+    ),
+  ]);
+  const by_wallet: Record<string, number> = Object.fromEntries(wallets.map((w) => [w.id, 0]));
   const by_category: Record<string, number> = Object.fromEntries(CATEGORY_IDS.map((c) => [c, 0]));
   const daily: Record<string, number> = {};
   let total_sen = 0;

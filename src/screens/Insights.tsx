@@ -3,19 +3,21 @@ import type { InsightsData } from "../api.ts";
 import { DailyBarChart, type DayPoint } from "../charts.tsx";
 import {
   CATEGORIES,
-  WALLETS,
   formatMonthLabel,
   nowMY,
   rm,
   walletOf,
   type Transaction,
+  type WalletDef,
 } from "../core.ts";
 
 export function Insights({
   insights,
+  wallets,
   transactions,
 }: {
   insights: InsightsData | null;
+  wallets: WalletDef[];
   transactions: Transaction[];
 }) {
   const [range, setRange] = useState<7 | 14>(7);
@@ -45,7 +47,7 @@ export function Insights({
   }
 
   const total = insights.total_sen || 1;
-  const activeWallets = WALLETS.filter((w) => (insights.by_wallet[w.id] ?? 0) > 0);
+  const activeWallets = wallets.filter((w) => (insights.by_wallet[w.id] ?? 0) > 0);
   const sortedCats = CATEGORIES.map((c) => ({ ...c, sen: insights.by_category[c.id] ?? 0 }))
     .filter((c) => c.sen > 0)
     .sort((a, b) => b.sen - a.sen);
@@ -153,7 +155,7 @@ export function Insights({
                   {items.map((i) => (
                     <div key={i.id} className="row small" style={{ margin: "4px 0" }}>
                       <span>
-                        {i.merchant} • {walletOf(i.wallet).short}
+                        {i.merchant} • {walletOf(i.wallet, wallets).short}
                       </span>
                       <b className="num">{rm(i.amount_sen)}</b>
                     </div>

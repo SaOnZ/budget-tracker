@@ -1,4 +1,4 @@
-import type { Transaction, TransactionInput } from "./core.ts";
+import type { Transaction, TransactionInput, WalletDef, WalletInput } from "./core.ts";
 
 export interface InsightsData {
   month: string;
@@ -83,6 +83,12 @@ export const api = {
       body: JSON.stringify({ challengeId, response, label }),
     }),
   passkeyDelete: (id: string) => req<{ ok: boolean }>(`/api/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listWallets: () => req<WalletDef[]>("/api/wallets"),
+  createWallet: (wallet: WalletInput) =>
+    req<WalletDef>("/api/wallets", { method: "POST", body: JSON.stringify(wallet) }),
+  deleteWallet: (id: string) =>
+    req<{ ok: boolean }>(`/api/wallets/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   listTx: (month: string) => req<Transaction[]>(`/api/transactions?month=${encodeURIComponent(month)}`),
   createTx: (tx: TransactionInput) => req<Transaction>("/api/transactions", { method: "POST", body: JSON.stringify(tx) }),

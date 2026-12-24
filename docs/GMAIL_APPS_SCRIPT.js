@@ -1,6 +1,6 @@
 /**
  * Free Gmail Apps Script for forwarding Malaysian bank/e-wallet spending alert emails
- * (Maybank/MAE, TNG eWallet, Bank Rakyat, Bank Islam, Grab, Shopee, etc.) to DuitLog.
+ * (Maybank/MAE, TNG eWallet, RHB Bank, Bank Islam, Grab, Shopee, etc.) to DuitLog.
  *
  * Setup (RM0):
  * 1. In Gmail, create a label called `BankAlerts` and a filter that applies it to

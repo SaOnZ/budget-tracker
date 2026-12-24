@@ -1,59 +1,62 @@
 import {
   CATEGORY_IDS,
-  WALLET_IDS,
   isMonth,
   nowMY,
   parseRmToSen,
   rm,
   validateTransactionInput,
+  type WalletDef,
 } from "../src/core.ts";
 import { verifyApiToken } from "./auth.ts";
 import type { Env } from "./index.ts";
-import { getInsights, insertTransaction, listTransactions } from "./store.ts";
+import { getInsights, insertTransaction, listTransactions, listWallets } from "./store.ts";
 
-const TOOL_DEFS = [
-  {
-    name: "get_spending_summary",
-    description: "Get monthly spending total, budget limit, wallet breakdown, and category breakdown (in MYR / sen).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        month: { type: "string", description: "Month in YYYY-MM format (defaults to current Malaysia month)." },
+function buildToolDefs(wallets: WalletDef[]) {
+  const walletIds = wallets.map((w) => w.id);
+  return [
+    {
+      name: "get_spending_summary",
+      description: "Get monthly spending total, budget limit, wallet breakdown, and category breakdown (in MYR / sen).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          month: { type: "string", description: "Month in YYYY-MM format (defaults to current Malaysia month)." },
+        },
       },
     },
-  },
-  {
-    name: "list_transactions",
-    description: "List decrypted spending transactions with optional filters.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        month: { type: "string", description: "Month in YYYY-MM format." },
-        wallet: { type: "string", enum: WALLET_IDS },
-        category: { type: "string", enum: CATEGORY_IDS },
-        limit: { type: "number", minimum: 1, maximum: 100 },
+    {
+      name: "list_transactions",
+      description: "List decrypted spending transactions with optional filters.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          month: { type: "string", description: "Month in YYYY-MM format." },
+          wallet: { type: "string", enum: walletIds },
+          category: { type: "string", enum: CATEGORY_IDS },
+          limit: { type: "number", minimum: 1, maximum: 100 },
+        },
       },
     },
-  },
-  {
-    name: "log_spending",
-    description: "Record a new spending transaction. Requires mcp_readwrite scope. Pass dry_run=true to preview without saving.",
-    inputSchema: {
-      type: "object",
-      required: ["amount_rm", "merchant", "wallet", "category"],
-      properties: {
-        amount_rm: { type: "number", description: "Amount in RM (e.g. 16.50)." },
-        merchant: { type: "string", description: "Merchant or description." },
-        wallet: { type: "string", enum: WALLET_IDS },
-        category: { type: "string", enum: CATEGORY_IDS },
-        tx_date: { type: "string", description: "YYYY-MM-DD (defaults to today in Malaysia)." },
-        tx_time: { type: "string", description: "HH:MM (defaults to current Malaysia time)." },
-        note: { type: "string" },
-        dry_run: { type: "boolean", description: "Preview without writing to database." },
+    {
+      name: "log_spending",
+      description: "Record a new spending transaction. Requires mcp_readwrite scope. Pass dry_run=true to preview without saving.",
+      inputSchema: {
+        type: "object",
+        required: ["amount_rm", "merchant", "wallet", "category"],
+        properties: {
+          amount_rm: { type: "number", description: "Amount in RM (e.g. 16.50)." },
+          merchant: { type: "string", description: "Merchant or description." },
+          wallet: { type: "string", enum: walletIds },
+          category: { type: "string", enum: CATEGORY_IDS },
+          tx_date: { type: "string", description: "YYYY-MM-DD (defaults to today in Malaysia)." },
+          tx_time: { type: "string", description: "HH:MM (defaults to current Malaysia time)." },
+          note: { type: "string" },
+          dry_run: { type: "boolean", description: "Preview without writing to database." },
+        },
       },
     },
-  },
-];
+  ];
+}
 
 const rpc = (id: unknown, result: unknown) =>
   new Response(JSON.stringify({ jsonrpc: "2.0", id: id ?? null, result }), {
@@ -89,7 +92,9 @@ export async function handleMcp(request: Request, env: Env, bodyText: string): P
     });
   }
   if (method === "tools/list") {
-    const tools = token.scope === "mcp_readwrite" ? TOOL_DEFS : TOOL_DEFS.filter((t) => t.name !== "log_spending");
+    const wallets = await listWallets(env);
+    const defs = buildToolDefs(wallets);
+    const tools = token.scope === "mcp_readwrite" ? defs : defs.filter((t) => t.name !== "log_spending");
     return rpc(id, { tools });
   }
   if (method === "tools/call") {
@@ -127,6 +132,8 @@ export async function handleMcp(request: Request, env: Env, bodyText: string): P
       if (token.scope !== "mcp_readwrite") {
         return rpcError(id, -32003, "This MCP token is read-only (mcp_read).");
       }
+      const wallets = await listWallets(env);
+      const walletIds = wallets.map((w) => w.id);
       const validated = validateTransactionInput(
         {
           amount_sen: parseRmToSen(args.amount_rm),
@@ -138,7 +145,8 @@ export async function handleMcp(request: Request, env: Env, bodyText: string): P
           note: args.note ?? "",
           source: "mcp",
         },
-        "mcp"
+        "mcp",
+        walletIds
       );
       if (!validated.ok) {
         return rpc(id, { isError: true, content: [{ type: "text", text: validated.error }] });

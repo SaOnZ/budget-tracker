@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  WALLETS,
   inferCategory,
   inferWalletFromCard,
   isDate,
@@ -12,6 +13,7 @@ import {
   stripPii,
   transactionsToCsv,
   validateTransactionInput,
+  validateWalletInput,
 } from "../src/core.ts";
 
 describe("core money & date helpers", () => {
@@ -56,12 +58,27 @@ describe("PII stripping & Malaysian parsers", () => {
     expect(clean).toContain("[PHONE_REDACTED]");
   });
 
-  it("maps Malaysian banks and wallets correctly", () => {
-    expect(inferWalletFromCard("Bank Rakyat Debit")).toBe("rakyat");
+  it("maps Malaysian banks and wallets correctly, including RHB and custom wallets", () => {
+    expect(inferWalletFromCard("RHB Bank Debit")).toBe("rhb");
+    expect(inferWalletFromCard("RHB")).toBe("rhb");
     expect(inferWalletFromCard("BIMB Card")).toBe("islam");
     expect(inferWalletFromCard("Touch n Go eWallet")).toBe("tng");
     expect(inferWalletFromCard("Maybank MAE")).toBe("mae");
     expect(inferWalletFromCard("Tunai")).toBe("cash");
+
+    const custom = [
+      ...WALLETS,
+      { id: "gxbank", name: "GXBank", short: "GXBank", kind: "bank" as const, color: "#7c3aed", primary: true },
+    ];
+    expect(inferWalletFromCard("GXBank Debit Card", custom)).toBe("gxbank");
+  });
+
+  it("validates custom wallet inputs", () => {
+    const ok = validateWalletInput({ name: "CIMB Bank", short: "CIMB", kind: "bank", color: "#be123c" });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.data).toMatchObject({ name: "CIMB Bank", short: "CIMB", kind: "bank", primary: true });
+
+    expect(validateWalletInput({ name: "" }).ok).toBe(false);
   });
 
   it("parses BM/EN natural spending text", () => {
@@ -69,8 +86,8 @@ describe("PII stripping & Malaysian parsers", () => {
     const p1 = parseExpenseText("beli nasi campur RM 12.50 pakai MAE", fixed);
     expect(p1).toMatchObject({ amount_sen: 1250, wallet: "mae", category: "food", tx_date: "2026-12-24" });
 
-    const p2 = parseExpenseText("isi minyak Petron RM 50 bank rakyat", fixed);
-    expect(p2).toMatchObject({ amount_sen: 5000, wallet: "rakyat", category: "transport" });
+    const p2 = parseExpenseText("isi minyak Petron RM 50 rhb bank", fixed);
+    expect(p2).toMatchObject({ amount_sen: 5000, wallet: "rhb", category: "transport" });
 
     const p3 = parseExpenseText("topup toll RM 30 tng", fixed);
     expect(p3).toMatchObject({ amount_sen: 3000, wallet: "tng", category: "transport" });

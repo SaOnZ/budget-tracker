@@ -2,12 +2,12 @@ import { useState, type ChangeEvent } from "react";
 import { api, ApiError } from "../api.ts";
 import {
   CATEGORIES,
-  WALLETS,
   nowMY,
   parseRmToSen,
   type CategoryId,
   type SourceId,
   type TransactionInput,
+  type WalletDef,
   type WalletId,
 } from "../core.ts";
 import { compressImageToDataUrl } from "../photo.ts";
@@ -16,11 +16,13 @@ type Mode = "hub" | "receipt" | "text" | "manual" | "shortcut" | "busy" | "confi
 
 export function Add({
   initialMode = "hub",
+  wallets,
   onCancel,
   onSaved,
   onToast,
 }: {
   initialMode?: "hub" | "receipt" | "text" | "manual";
+  wallets: WalletDef[];
   onCancel: () => void;
   onSaved: (txDate: string) => void;
   onToast: (msg: string) => void;
@@ -113,7 +115,7 @@ export function Add({
 
   const walletPicker = (
     <div className="chips">
-      {WALLETS.map((w) => (
+      {wallets.map((w) => (
         <button
           key={w.id}
           type="button"
@@ -242,7 +244,7 @@ export function Add({
         </button>
         <h1 style={{ margin: "8px 0 4px" }}>Screenshot / Receipt AI</h1>
         <p className="sub" style={{ marginBottom: 12 }}>
-          Upload a MAE / TNG / Bank Rakyat / Bank Islam DuitNow receipt or store receipt.
+          Upload a MAE / TNG / RHB / Bank Islam DuitNow receipt or any bank/e-wallet receipt.
         </p>
         {error && <div className="error-box">{error}</div>}
         <div className="preview-box">
@@ -264,7 +266,7 @@ export function Add({
           id="slip-note"
           value={textInput}
           onChange={(e) => setTextInput(e.target.value)}
-          placeholder="e.g. paid with Bank Rakyat"
+          placeholder="e.g. paid with RHB Bank"
         />
         {imageData && (
           <button className="btn" onClick={() => runExtract({ image: imageData, text: textInput })}>
@@ -303,7 +305,7 @@ export function Add({
           <div className="chips">
             {[
               "beli nasi campur RM 12.50 pakai MAE",
-              "isi minyak Petron RM 50 bank rakyat",
+              "isi minyak Petron RM 50 rhb bank",
               "topup toll RM 30 tng",
               "kopi ais RM 11.90 bank islam",
             ].map((ex) => (
@@ -341,7 +343,7 @@ export function Add({
         <div className="card tight">
           <b>2. DuitNow Screenshot Share Sheet</b>
           <p className="small" style={{ marginTop: 4 }}>
-            Share any MAE / TNG / Bank Rakyat / Bank Islam payment screenshot to your shortcut → Base64 encode → POST to{" "}
+            Share any MAE / TNG / RHB / Bank Islam payment screenshot to your shortcut → Base64 encode → POST to{" "}
             <code>/api/webhook/receipt</code>.
           </p>
         </div>

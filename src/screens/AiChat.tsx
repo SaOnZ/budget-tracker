@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../api.ts";
-import { catOf, formatMonthLabel, rm, walletOf, type TransactionInput } from "../core.ts";
+import { catOf, formatMonthLabel, rm, walletOf, type TransactionInput, type WalletDef } from "../core.ts";
 
 interface ChatMessage {
   role: "user" | "ai";
@@ -11,11 +11,13 @@ interface ChatMessage {
 
 export function AiChat({
   month,
+  wallets,
   aiConfirmWrite,
   onSaved,
   onToast,
 }: {
   month: string;
+  wallets: WalletDef[];
   aiConfirmWrite: boolean;
   onSaved: () => void;
   onToast: (msg: string) => void;
@@ -134,7 +136,7 @@ export function AiChat({
                 </div>
                 <div className="small">
                   {catOf(m.proposal.category).icon} {catOf(m.proposal.category).name} •{" "}
-                  {walletOf(m.proposal.wallet).name} • {m.proposal.tx_date}
+                  {walletOf(m.proposal.wallet, wallets).name} • {m.proposal.tx_date}
                 </div>
                 {m.proposal.status === "pending" && (
                   <div className="row" style={{ marginTop: 8 }}>

@@ -3,20 +3,22 @@ import { api, ApiError } from "../api.ts";
 import {
   CATEGORIES,
   SOURCE_LABELS,
-  WALLETS,
   parseRmToSen,
   type CategoryId,
   type Transaction,
+  type WalletDef,
   type WalletId,
 } from "../core.ts";
 
 export function TransactionDetail({
   tx,
+  wallets,
   onBack,
   onChanged,
   onToast,
 }: {
   tx: Transaction;
+  wallets: WalletDef[];
   onBack: () => void;
   onChanged: () => void;
   onToast: (msg: string) => void;
@@ -97,7 +99,7 @@ export function TransactionDetail({
         <input id="e-mer" value={merchant} onChange={(e) => setMerchant(e.target.value)} />
         <label>Wallet</label>
         <div className="chips">
-          {WALLETS.map((w) => (
+          {wallets.map((w) => (
             <button
               key={w.id}
               type="button"

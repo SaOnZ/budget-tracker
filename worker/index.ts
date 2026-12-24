@@ -8,6 +8,7 @@ import {
   parseRmToSen,
   transactionsToCsv,
   validateTransactionInput,
+  validateWalletInput,
 } from "../src/core.ts";
 import { chatWithBudget, extractExpense } from "./ai.ts";
 import {
@@ -34,12 +35,15 @@ import {
   startPasskeyRegister,
 } from "./passkey.ts";
 import {
+  createWallet,
   deleteTransaction,
+  deleteWallet,
   getAuditLogs,
   getInsights,
   getSettings,
   insertTransaction,
   listTransactions,
+  listWallets,
   saveSettings,
   updateTransaction,
 } from "./store.ts";
@@ -113,6 +117,7 @@ async function handleWebhook(
   if (!body || typeof body !== "object") return bad();
 
   if (kind === "apple-pay") {
+    const wallets = await listWallets(env);
     const amount_sen = parseRmToSen(body.amount ?? body.amount_rm);
     const merchant = typeof body.merchant === "string" ? body.merchant.trim().slice(0, 120) : "";
     const card = typeof body.card_or_pass === "string" ? body.card_or_pass : "";
@@ -121,14 +126,15 @@ async function handleWebhook(
       {
         amount_sen,
         merchant: merchant || "Apple Pay Purchase",
-        wallet: inferWalletFromCard(card),
+        wallet: inferWalletFromCard(card, wallets),
         category: inferCategory(merchant),
         tx_date: my.date,
         tx_time: my.time,
         note: card ? `Card: ${card.slice(0, 40)}` : "Apple Pay",
         source: "apple_pay",
       },
-      "apple_pay"
+      "apple_pay",
+      wallets.map((w) => w.id)
     );
     if (!validated.ok) return bad(validated.error);
     const saved = await insertTransaction(env, validated.data, { deduplicate: true });
@@ -140,11 +146,13 @@ async function handleWebhook(
       typeof body.image === "string" && body.image.startsWith("data:image/") ? body.image : undefined;
     const noteText = typeof body.text === "string" ? body.text : "";
     if (!image && !noteText.trim()) return bad("Provide an image data URL or text");
+    const wallets = await listWallets(env);
     try {
       const { draft, provider } = await extractExpense(env, {
         image,
         text: noteText,
         source: "duitnow_ai",
+        wallets,
       });
       const saved = await insertTransaction(env, draft, { deduplicate: true });
       return json({ ok: true, duplicate: saved.duplicate, id: saved.id, provider });
@@ -159,15 +167,17 @@ async function handleWebhook(
     const content = typeof body.body === "string" ? body.body : "";
     const combined = `${subject}\n${content}`.trim();
     if (!combined) return bad("Provide email subject or body");
+    const wallets = await listWallets(env);
     try {
       const { draft, provider } = await extractExpense(env, {
         text: combined,
         source: "email_sync",
+        wallets,
       });
       const saved = await insertTransaction(env, draft, { deduplicate: true });
       return json({ ok: true, duplicate: saved.duplicate, id: saved.id, provider });
     } catch {
-      const fallback = parseExpenseText(combined, parseTimestampToMY(body.timestamp));
+      const fallback = parseExpenseText(combined, parseTimestampToMY(body.timestamp), wallets);
       if (!fallback) return json({ error: "Could not parse bank alert email" }, 422);
       fallback.source = "email_sync";
       const saved = await insertTransaction(env, fallback, { deduplicate: true });
@@ -287,6 +297,20 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
   }
 
+  if (resource === "wallets") {
+    if (method === "GET" && !id) return json(await listWallets(env));
+    if (method === "POST" && !id) {
+      const validated = validateWalletInput(body);
+      if (!validated.ok) return bad(validated.error);
+      return json(await createWallet(env, validated.data), 201);
+    }
+    if (method === "DELETE" && id) {
+      const res = await deleteWallet(env, id);
+      if (!res.ok) return json({ error: res.error }, res.status);
+      return json({ ok: true });
+    }
+  }
+
   if (resource === "transactions") {
     if (method === "GET" && !id) {
       const monthParam = url.searchParams.get("month");
@@ -296,13 +320,15 @@ async function route(request: Request, env: Env): Promise<Response> {
       return json(await listTransactions(env, { month, wallet, category }));
     }
     if (method === "POST" && !id) {
-      const validated = validateTransactionInput(body, "manual");
+      const wallets = await listWallets(env);
+      const validated = validateTransactionInput(body, "manual", wallets.map((w) => w.id));
       if (!validated.ok) return bad(validated.error);
       const saved = await insertTransaction(env, validated.data);
       return json(saved.transaction, 201);
     }
     if (method === "PUT" && id) {
-      const validated = validateTransactionInput({ ...body, id }, "manual");
+      const wallets = await listWallets(env);
+      const validated = validateTransactionInput({ ...body, id }, "manual", wallets.map((w) => w.id));
       if (!validated.ok) return bad(validated.error);
       const updated = await updateTransaction(env, id, validated.data);
       return updated ? json(updated) : json({ error: "Transaction not found" }, 404);
@@ -360,7 +386,10 @@ async function route(request: Request, env: Env): Promise<Response> {
     const format = url.searchParams.get("format") === "json" ? "json" : "csv";
     const monthParam = url.searchParams.get("month");
     const month = monthParam && isMonth(monthParam) ? monthParam : undefined;
-    const list = await listTransactions(env, { month, limit: 2000 });
+    const [list, wallets] = await Promise.all([
+      listTransactions(env, { month, limit: 2000 }),
+      listWallets(env),
+    ]);
     if (format === "json") {
       return new Response(JSON.stringify({ exported_at: new Date().toISOString(), transactions: list }, null, 2), {
         headers: {
@@ -370,7 +399,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         },
       });
     }
-    return new Response(transactionsToCsv(list), {
+    return new Response(transactionsToCsv(list, wallets), {
       headers: {
         "content-type": "text/csv; charset=utf-8",
         "content-disposition": `attachment; filename="duitlog-${month ?? "all"}.csv"`,
@@ -385,11 +414,13 @@ async function route(request: Request, env: Env): Promise<Response> {
         typeof body.image === "string" && body.image.startsWith("data:image/") ? body.image : undefined;
       const text = typeof body.text === "string" ? body.text : "";
       if (!image && !text.trim()) return bad("Provide an image or description");
+      const wallets = await listWallets(env);
       try {
         const res = await extractExpense(env, {
           image,
           text,
           source: image ? "receipt_ai" : "text_ai",
+          wallets,
         });
         return json(res);
       } catch (err) {
@@ -401,11 +432,12 @@ async function route(request: Request, env: Env): Promise<Response> {
       const message = typeof body.message === "string" ? body.message.trim() : "";
       if (!message) return bad("Message is required");
       const month = isMonth(body.month) ? body.month : nowMY().month;
-      const [summary, recentTx] = await Promise.all([
+      const [summary, recentTx, wallets] = await Promise.all([
         getInsights(env, month),
         listTransactions(env, { month, limit: 20 }),
+        listWallets(env),
       ]);
-      const res = await chatWithBudget(env, { message, summary, recentTx });
+      const res = await chatWithBudget(env, { message, summary, recentTx, wallets });
       return json(res);
     }
   }
