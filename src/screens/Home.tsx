@@ -6,11 +6,14 @@ import {
   catOf,
   daysInMonth,
   formatMonthLabel,
+  netSen,
   nowMY,
   rm,
   shiftMonth,
   walletOf,
+  type CategoryBudgets,
   type CategoryId,
+  type RecurringBill,
   type Transaction,
   type WalletDef,
   type WalletId,
@@ -27,22 +30,28 @@ export function Home({
   budgetSen,
   wallets,
   transactions,
+  categoryBudgets,
+  recurringBills,
   loading,
   onRefresh,
   onChangeMonth,
   onAdd,
   onOpenTx,
+  onPayBill,
   onManageWallets,
 }: {
   month: string;
   budgetSen: number;
   wallets: WalletDef[];
   transactions: Transaction[];
+  categoryBudgets: CategoryBudgets;
+  recurringBills: RecurringBill[];
   loading: boolean;
   onRefresh: () => void;
   onChangeMonth: (month: string) => void;
   onAdd: (initialMode?: "hub" | "receipt" | "text" | "manual") => void;
   onOpenTx: (tx: Transaction) => void;
+  onPayBill: (id: string) => Promise<void>;
   onManageWallets: () => void;
 }) {
   const [walletFilter, setWalletFilter] = useState<WalletId | null>(null);
@@ -54,16 +63,33 @@ export function Home({
   const isCurrentMonth = month === my.month;
 
   const spentSen = useMemo(
-    () => transactions.reduce((sum, t) => sum + t.amount_sen, 0),
+    () => transactions.reduce((sum, t) => sum + netSen(t), 0),
     [transactions]
   );
 
   const walletTotals = useMemo(() => {
     const map: Record<string, number> = {};
     for (const w of wallets) map[w.id] = 0;
-    for (const t of transactions) map[t.wallet] = (map[t.wallet] ?? 0) + t.amount_sen;
+    for (const t of transactions) map[t.wallet] = (map[t.wallet] ?? 0) + netSen(t);
     return map;
   }, [transactions, wallets]);
+
+  const catAlerts = useMemo(() => {
+    const catTotals: Record<string, number> = {};
+    for (const t of transactions) catTotals[t.category] = (catTotals[t.category] ?? 0) + netSen(t);
+    return CATEGORIES.map((c) => {
+      const cap = categoryBudgets[c.id] ?? 0;
+      const spent = catTotals[c.id] ?? 0;
+      const ratio = cap > 0 ? spent / cap : 0;
+      return { ...c, cap, spent, ratio };
+    }).filter((x) => x.cap > 0 && x.ratio >= 0.8);
+  }, [transactions, categoryBudgets]);
+
+  const unpaidBills = useMemo(
+    () => recurringBills.filter((b) => b.active && b.last_paid_month !== month),
+    [recurringBills, month]
+  );
+  const committedSen = useMemo(() => unpaidBills.reduce((s, b) => s + b.amount_sen, 0), [unpaidBills]);
 
   // Show all primary wallets, plus non-primary ones (e.g. Cash) if they have spend this month
   const visibleWallets = useMemo(
@@ -93,7 +119,7 @@ export function Home({
         out.push(g);
       }
       g.items.push(t);
-      g.totalSen += t.amount_sen;
+      g.totalSen += netSen(t);
     }
     return out;
   }, [filtered]);
@@ -202,6 +228,44 @@ export function Home({
           💬 Quick Text AI
         </button>
       </div>
+
+      {catAlerts.length > 0 && (
+        <div className="status-banner offline" style={{ marginTop: 10 }}>
+          <span>
+            ⚠️{" "}
+            {catAlerts
+              .map((a) => `${a.icon} ${a.name.split(" ")[0]} ${Math.round(a.ratio * 100)}%`)
+              .join(" • ")}
+          </span>
+        </div>
+      )}
+
+      {unpaidBills.length > 0 && (
+        <div className="card tight" style={{ marginTop: 10 }}>
+          <details>
+            <summary>
+              <span>📅 Upcoming bills ({unpaidBills.length})</span>
+              <span className="num small">{rm(committedSen)}</span>
+            </summary>
+            <div className="small" style={{ marginBottom: 6 }}>
+              Free after bills: <b className="num">{rm(leftSen - committedSen)}</b>
+            </div>
+            {unpaidBills.map((b) => (
+              <div key={b.id} className="audit-row">
+                <div>
+                  <b>{b.name}</b>
+                  <div className="small">
+                    Day {b.due_day} • {walletOf(b.wallet, wallets).short} • <span className="num">{rm(b.amount_sen)}</span>
+                  </div>
+                </div>
+                <button className="btn alt sm" onClick={() => void onPayBill(b.id)}>
+                  Paid
+                </button>
+              </div>
+            ))}
+          </details>
+        </div>
+      )}
 
       <div className="row" style={{ margin: "18px 4px 4px" }}>
         <h2 style={{ margin: 0 }}>Recent Spending</h2>
@@ -346,10 +410,18 @@ export function Home({
                         {w.short}
                       </span>
                       <span className="tag src">{SOURCE_LABELS[t.source] ?? t.source}</span>
+                      {(t.reimbursed_sen ?? 0) > 0 && <span className="tag">Split</span>}
                       <span className="small">{t.tx_time}</span>
                     </div>
                   </div>
-                  <div className="tx-amt num">−{rm(t.amount_sen).replace("RM ", "RM\u00a0")}</div>
+                  <div className="tx-amt num">
+                    −{rm(netSen(t)).replace("RM ", "RM\u00a0")}
+                    {(t.reimbursed_sen ?? 0) > 0 && (
+                      <div className="small" style={{ fontWeight: 500, fontSize: 10, textAlign: "right" }}>
+                        of {rm(t.amount_sen)}
+                      </div>
+                    )}
+                  </div>
                 </button>
               );
             })}

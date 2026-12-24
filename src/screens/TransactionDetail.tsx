@@ -3,8 +3,10 @@ import { api, ApiError } from "../api.ts";
 import {
   CATEGORIES,
   SOURCE_LABELS,
+  catOf,
   nowMY,
   parseRmToSen,
+  rm,
   type CategoryId,
   type Transaction,
   type TransactionInput,
@@ -28,20 +30,31 @@ export function TransactionDetail({
   onToast: (msg: string) => void;
 }) {
   const [amountRm, setAmountRm] = useState((tx.amount_sen / 100).toFixed(2));
+  const [reimbRm, setReimbRm] = useState(
+    (tx.reimbursed_sen ?? 0) > 0 ? ((tx.reimbursed_sen ?? 0) / 100).toFixed(2) : ""
+  );
   const [merchant, setMerchant] = useState(tx.merchant);
   const [wallet, setWallet] = useState<WalletId>(tx.wallet);
   const [category, setCategory] = useState<CategoryId>(tx.category);
   const [txDate, setTxDate] = useState(tx.tx_date);
   const [txTime, setTxTime] = useState(tx.tx_time);
   const [note, setNote] = useState(tx.note);
+  const [saveRule, setSaveRule] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const grossSen = parseRmToSen(amountRm);
+  const reimbSen = reimbRm.trim() ? parseRmToSen(reimbRm) : 0;
+  const netPreviewSen = Math.max(0, grossSen - reimbSen);
+
   async function save() {
-    const amount_sen = parseRmToSen(amountRm);
-    if (!amount_sen || !merchant.trim()) {
+    if (!grossSen || !merchant.trim()) {
       setError("Enter a valid amount and merchant");
+      return;
+    }
+    if (reimbSen > grossSen) {
+      setError("Reimbursed amount cannot exceed the total amount");
       return;
     }
     setBusy(true);
@@ -50,14 +63,20 @@ export function TransactionDetail({
       await api.updateTx(tx.id, {
         tx_date: txDate,
         tx_time: txTime,
-        amount_sen,
+        amount_sen: grossSen,
+        reimbursed_sen: reimbSen,
         wallet,
         category,
         merchant: merchant.trim(),
         note: note.trim(),
         source: tx.source,
       });
-      onToast("Updated transaction");
+      if (saveRule && merchant.trim().length >= 2) {
+        await api.createRule({ pattern: merchant.trim(), category });
+        onToast("Updated + saved auto-category rule!");
+      } else {
+        onToast("Updated transaction");
+      }
       onChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not update");
@@ -85,7 +104,8 @@ export function TransactionDetail({
     onDuplicate({
       tx_date: my.date,
       tx_time: my.time,
-      amount_sen: parseRmToSen(amountRm) || tx.amount_sen,
+      amount_sen: grossSen || tx.amount_sen,
+      reimbursed_sen: 0,
       wallet,
       category,
       merchant: merchant.trim() || tx.merchant,
@@ -108,7 +128,7 @@ export function TransactionDetail({
       {error && <div className="error-box">{error}</div>}
       <div className="card">
         <label htmlFor="e-amt" style={{ marginTop: 0 }}>
-          Amount (RM)
+          Total Amount Paid (RM)
         </label>
         <input
           id="e-amt"
@@ -119,6 +139,38 @@ export function TransactionDetail({
           value={amountRm}
           onChange={(e) => setAmountRm(e.target.value)}
         />
+
+        <label htmlFor="e-reimb">Split / Reimbursed by Friends (RM)</label>
+        <div className="row" style={{ gap: 6 }}>
+          <input
+            id="e-reimb"
+            type="number"
+            step="0.01"
+            min="0"
+            inputMode="decimal"
+            placeholder="0.00"
+            value={reimbRm}
+            onChange={(e) => setReimbRm(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn alt sm"
+            onClick={() => setReimbRm(grossSen > 0 ? (grossSen / 200).toFixed(2) : "")}
+          >
+            ½
+          </button>
+          {reimbRm && (
+            <button type="button" className="btn ghost sm" onClick={() => setReimbRm("")}>
+              ×
+            </button>
+          )}
+        </div>
+        {reimbSen > 0 && (
+          <div className="small" style={{ marginTop: 4, color: "var(--acc)", fontWeight: 700 }}>
+            Your net spend: {rm(netPreviewSen)} (gross {rm(grossSen)})
+          </div>
+        )}
+
         <label htmlFor="e-mer">Merchant</label>
         <input id="e-mer" value={merchant} onChange={(e) => setMerchant(e.target.value)} />
         <label>Wallet</label>
@@ -149,6 +201,29 @@ export function TransactionDetail({
             </button>
           ))}
         </div>
+
+        <label
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            marginTop: 10,
+            cursor: "pointer",
+            color: "var(--ink)",
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={saveRule}
+            onChange={(e) => setSaveRule(e.target.checked)}
+            style={{ width: 18, height: 18 }}
+          />
+          <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+            Always categorize &ldquo;{merchant.trim().slice(0, 24) || "this merchant"}&rdquo; as{" "}
+            {catOf(category).icon} {catOf(category).name}
+          </span>
+        </label>
+
         <div className="grid2">
           <div>
             <label htmlFor="e-date">Date</label>

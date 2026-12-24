@@ -1,9 +1,23 @@
-import type { Transaction, TransactionInput, WalletDef, WalletInput } from "./core.ts";
+import type {
+  CategoryBudgets,
+  CategoryId,
+  MerchantRule,
+  RecurringBill,
+  Transaction,
+  TransactionInput,
+  WalletDef,
+  WalletId,
+  WalletInput,
+} from "./core.ts";
 
 export interface InsightsData {
   month: string;
   total_sen: number;
+  gross_sen: number;
+  reimbursed_total_sen: number;
   budget_sen: number;
+  upcoming_bills_sen: number;
+  category_budgets: CategoryBudgets;
   tx_count: number;
   days_left: number;
   by_wallet: Record<string, number>;
@@ -95,6 +109,27 @@ export const api = {
   updateTx: (id: string, tx: TransactionInput) =>
     req<Transaction>(`/api/transactions/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(tx) }),
   deleteTx: (id: string) => req<{ ok: boolean }>(`/api/transactions/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listRules: () => req<MerchantRule[]>("/api/rules"),
+  createRule: (input: { pattern: string; category: CategoryId; wallet?: WalletId | null }) =>
+    req<MerchantRule>("/api/rules", { method: "POST", body: JSON.stringify(input) }),
+  deleteRule: (id: string) =>
+    req<{ ok: boolean }>(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listCategoryBudgets: () => req<CategoryBudgets>("/api/category-budgets"),
+  setCategoryBudget: (category: CategoryId, limit_sen: number) =>
+    req<CategoryBudgets>("/api/category-budgets", { method: "PUT", body: JSON.stringify({ category, limit_sen }) }),
+
+  listRecurring: () => req<RecurringBill[]>("/api/recurring"),
+  createRecurring: (input: { name: string; amount_sen: number; wallet: WalletId; category: CategoryId; due_day: number }) =>
+    req<RecurringBill>("/api/recurring", { method: "POST", body: JSON.stringify(input) }),
+  payRecurring: (id: string, month: string) =>
+    req<{ bill: RecurringBill; transaction: Transaction }>(`/api/recurring/${encodeURIComponent(id)}/pay`, {
+      method: "POST",
+      body: JSON.stringify({ month }),
+    }),
+  deleteRecurring: (id: string) =>
+    req<{ ok: boolean }>(`/api/recurring/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   insights: (month: string) => req<InsightsData>(`/api/insights?month=${encodeURIComponent(month)}`),
   getSettings: () => req<SettingsData>("/api/settings"),

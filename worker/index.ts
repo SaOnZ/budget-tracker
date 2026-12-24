@@ -1,5 +1,8 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import {
+  CATEGORY_IDS,
+  MAX_AMOUNT_SEN,
+  applyMerchantRules,
   inferCategory,
   inferWalletFromCard,
   isLikelySpendingNotification,
@@ -13,6 +16,9 @@ import {
   validateTransactionInput,
   validateWalletInput,
   walletOf,
+  type CategoryId,
+  type TransactionInput,
+  type WalletId,
 } from "../src/core.ts";
 import { chatWithBudget, extractExpense } from "./ai.ts";
 import {
@@ -39,17 +45,26 @@ import {
   startPasskeyRegister,
 } from "./passkey.ts";
 import {
+  createRecurringBill,
   createWallet,
+  deleteMerchantRule,
+  deleteRecurringBill,
   deleteTransaction,
   deleteWallet,
   getAuditLogs,
   getInsights,
   getSettings,
   insertTransaction,
+  listCategoryBudgets,
+  listMerchantRules,
+  listRecurringBills,
   listTransactions,
   listWallets,
+  markRecurringBillPaid,
   saveSettings,
+  setCategoryBudget,
   updateTransaction,
+  upsertMerchantRule,
   writeAudit,
 } from "./store.ts";
 
@@ -122,7 +137,7 @@ async function handleWebhook(
   if (!body || typeof body !== "object") return bad();
 
   if (kind === "apple-pay") {
-    const wallets = await listWallets(env);
+    const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
     const amount_sen = parseRmToSen(body.amount ?? body.amount_rm);
     const merchant = typeof body.merchant === "string" ? body.merchant.trim().slice(0, 120) : "";
     const card = typeof body.card_or_pass === "string" ? body.card_or_pass : "";
@@ -142,7 +157,8 @@ async function handleWebhook(
       wallets.map((w) => w.id)
     );
     if (!validated.ok) return bad(validated.error);
-    const saved = await insertTransaction(env, validated.data, { deduplicate: true });
+    const withRules = applyMerchantRules(validated.data, rules);
+    const saved = await insertTransaction(env, withRules, { deduplicate: true });
     return json({ ok: true, duplicate: saved.duplicate, id: saved.id });
   }
 
@@ -151,7 +167,7 @@ async function handleWebhook(
       typeof body.image === "string" && body.image.startsWith("data:image/") ? body.image : undefined;
     const noteText = typeof body.text === "string" ? body.text : "";
     if (!image && !noteText.trim()) return bad("Provide an image data URL or text");
-    const wallets = await listWallets(env);
+    const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
     try {
       const { draft, provider } = await extractExpense(env, {
         image,
@@ -159,11 +175,22 @@ async function handleWebhook(
         source: "duitnow_ai",
         wallets,
       });
-      const saved = await insertTransaction(env, draft, { deduplicate: true });
-      return json({ ok: true, duplicate: saved.duplicate, id: saved.id, provider });
+      const withRules = applyMerchantRules(draft, rules);
+      const saved = await insertTransaction(env, withRules, { deduplicate: true });
+      const wShort = walletOf(withRules.wallet, wallets).short;
+      return json({
+        ok: true,
+        duplicate: saved.duplicate,
+        saved: !saved.duplicate,
+        id: saved.id,
+        provider,
+        summary: saved.duplicate
+          ? "Already logged (duplicate skipped)"
+          : `Logged ${rm(withRules.amount_sen)} • ${withRules.merchant} (${wShort})`,
+      });
     } catch (err) {
       console.error("Webhook receipt AI error:", String(err));
-      return json({ error: "Could not extract receipt details" }, 502);
+      return json({ error: "Could not extract receipt details", summary: "Could not read receipt" }, 502);
     }
   }
 
@@ -183,9 +210,9 @@ async function handleWebhook(
       return json({ ok: true, ignored: true, saved: false, reason: check.reason, summary: "" });
     }
 
-    const wallets = await listWallets(env);
+    const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
     const my = parseTimestampToMY(body.timestamp);
-    let draft;
+    let draft: TransactionInput | null = null;
     let provider = "local-parser";
     try {
       const extracted = await extractExpense(env, {
@@ -214,10 +241,11 @@ async function handleWebhook(
     }
 
     // Ensure bank app name/bundle ID helps disambiguate the wallet
-    if (!wallets.some((w) => w.id === draft.wallet)) {
+    if (!wallets.some((w) => w.id === draft!.wallet)) {
       draft.wallet = inferWalletFromCard(`${app} ${combined}`, wallets);
     }
 
+    draft = applyMerchantRules(draft, rules);
     const saved = await insertTransaction(env, draft, { deduplicate: true });
     const wName = walletOf(draft.wallet, wallets).short;
     return json({
@@ -236,20 +264,20 @@ async function handleWebhook(
     const content = typeof body.body === "string" ? body.body : "";
     const combined = `${subject}\n${content}`.trim();
     if (!combined) return bad("Provide email subject or body");
-    const wallets = await listWallets(env);
+    const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
     try {
       const { draft, provider } = await extractExpense(env, {
         text: combined,
         source: "email_sync",
         wallets,
       });
-      const saved = await insertTransaction(env, draft, { deduplicate: true });
+      const saved = await insertTransaction(env, applyMerchantRules(draft, rules), { deduplicate: true });
       return json({ ok: true, duplicate: saved.duplicate, id: saved.id, provider });
     } catch {
       const fallback = parseExpenseText(combined, parseTimestampToMY(body.timestamp), wallets);
       if (!fallback) return json({ error: "Could not parse bank alert email" }, 422);
       fallback.source = "email_sync";
-      const saved = await insertTransaction(env, fallback, { deduplicate: true });
+      const saved = await insertTransaction(env, applyMerchantRules(fallback, rules), { deduplicate: true });
       return json({ ok: true, duplicate: saved.duplicate, id: saved.id, provider: "local-parser" });
     }
   }
@@ -363,6 +391,61 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (method === "DELETE" && id) {
       const ok = await deletePasskey(env, id);
       return ok ? json({ ok: true }) : json({ error: "Not found" }, 404);
+    }
+  }
+
+  if (resource === "rules") {
+    if (method === "GET" && !id) return json(await listMerchantRules(env));
+    if (method === "POST" && !id) {
+      const pattern = typeof body.pattern === "string" ? body.pattern.trim() : "";
+      if (pattern.length < 2) return bad("Merchant pattern must be at least 2 characters");
+      if (!CATEGORY_IDS.includes(body.category)) return bad("Invalid category");
+      const wallets = await listWallets(env);
+      const wallet: WalletId | null =
+        typeof body.wallet === "string" && wallets.some((w) => w.id === body.wallet) ? body.wallet : null;
+      return json(await upsertMerchantRule(env, { pattern, category: body.category as CategoryId, wallet }), 201);
+    }
+    if (method === "DELETE" && id) {
+      return (await deleteMerchantRule(env, id)) ? json({ ok: true }) : json({ error: "Rule not found" }, 404);
+    }
+  }
+
+  if (resource === "category-budgets") {
+    if (method === "GET") return json(await listCategoryBudgets(env));
+    if (method === "PUT") {
+      if (!CATEGORY_IDS.includes(body.category)) return bad("Invalid category");
+      const limitSen = Number(body.limit_sen);
+      if (!Number.isInteger(limitSen) || (limitSen !== 0 && (limitSen < 1000 || limitSen > MAX_AMOUNT_SEN))) {
+        return bad("Limit must be 0 (clear) or between RM 10 and RM 1,000,000");
+      }
+      return json(await setCategoryBudget(env, body.category as CategoryId, limitSen));
+    }
+  }
+
+  if (resource === "recurring") {
+    if (method === "GET" && !id) return json(await listRecurringBills(env));
+    if (method === "POST" && !id) {
+      const wallets = await listWallets(env);
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      const amount_sen = Number(body.amount_sen);
+      const due_day = Number(body.due_day);
+      if (!name) return bad("Bill name is required");
+      if (!Number.isInteger(amount_sen) || amount_sen <= 0 || amount_sen > MAX_AMOUNT_SEN) return bad("Invalid amount");
+      if (!Number.isInteger(due_day) || due_day < 1 || due_day > 31) return bad("Due day must be 1–31");
+      if (!wallets.some((w) => w.id === body.wallet)) return bad("Invalid wallet");
+      if (!CATEGORY_IDS.includes(body.category)) return bad("Invalid category");
+      return json(
+        await createRecurringBill(env, { name, amount_sen, wallet: body.wallet, category: body.category, due_day }),
+        201
+      );
+    }
+    if (method === "POST" && id && sub === "pay") {
+      const month = isMonth(body.month) ? body.month : nowMY().month;
+      const res = await markRecurringBillPaid(env, id, month);
+      return res ? json(res) : json({ error: "Bill not found" }, 404);
+    }
+    if (method === "DELETE" && id) {
+      return (await deleteRecurringBill(env, id)) ? json({ ok: true }) : json({ error: "Bill not found" }, 404);
     }
   }
 
@@ -483,7 +566,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         typeof body.image === "string" && body.image.startsWith("data:image/") ? body.image : undefined;
       const text = typeof body.text === "string" ? body.text : "";
       if (!image && !text.trim()) return bad("Provide an image or description");
-      const wallets = await listWallets(env);
+      const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
       try {
         const res = await extractExpense(env, {
           image,
@@ -491,7 +574,7 @@ async function route(request: Request, env: Env): Promise<Response> {
           source: image ? "receipt_ai" : "text_ai",
           wallets,
         });
-        return json(res);
+        return json({ ...res, draft: applyMerchantRules(res.draft, rules) });
       } catch (err) {
         console.error("AI extract failed:", String(err));
         return json({ error: "AI could not read this expense. Try manual entry." }, 502);

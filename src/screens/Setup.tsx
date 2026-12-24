@@ -9,12 +9,30 @@ import {
   type SettingsData,
 } from "../api.ts";
 import {
+  CATEGORIES,
   WALLET_COLORS,
   WALLET_KIND_LABELS,
+  catOf,
+  parseRmToSen,
   rm,
+  walletOf,
+  type CategoryBudgets,
+  type CategoryId,
+  type MerchantRule,
+  type RecurringBill,
   type WalletDef,
   type WalletKind,
 } from "../core.ts";
+
+const BILL_PRESETS: Array<{ name: string; amount: string; category: CategoryId; dueDay: number }> = [
+  { name: "CelcomDigi", amount: "98", category: "bills", dueDay: 20 },
+  { name: "Unifi", amount: "129", category: "bills", dueDay: 15 },
+  { name: "Netflix", amount: "55", category: "entertainment", dueDay: 17 },
+  { name: "Spotify", amount: "16", category: "entertainment", dueDay: 10 },
+  { name: "iCloud+", amount: "12.90", category: "entertainment", dueDay: 1 },
+  { name: "Rent", amount: "800", category: "bills", dueDay: 1 },
+  { name: "PTPTN", amount: "150", category: "bills", dueDay: 25 },
+];
 
 const WALLET_PRESETS: Array<{ name: string; short: string; kind: WalletKind; color: string }> = [
   { name: "CIMB Bank", short: "CIMB", kind: "bank", color: "#be123c" },
@@ -29,15 +47,25 @@ const WALLET_PRESETS: Array<{ name: string; short: string; kind: WalletKind; col
 export function Setup({
   settings,
   wallets,
+  rules,
+  categoryBudgets,
+  recurringBills,
+  month,
   onSettingsChanged,
   onWalletsChanged,
+  onDataChanged,
   onLogout,
   onToast,
 }: {
   settings: SettingsData;
   wallets: WalletDef[];
+  rules: MerchantRule[];
+  categoryBudgets: CategoryBudgets;
+  recurringBills: RecurringBill[];
+  month: string;
   onSettingsChanged: (s: SettingsData) => void;
   onWalletsChanged: () => void;
+  onDataChanged: () => void;
   onLogout: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -65,6 +93,16 @@ export function Setup({
   const [confirmPasskeyId, setConfirmPasskeyId] = useState<string | null>(null);
   const [confirmTokenId, setConfirmTokenId] = useState<string | null>(null);
   const [confirmLogout, setConfirmLogout] = useState(false);
+
+  const [rulePattern, setRulePattern] = useState("");
+  const [ruleCat, setRuleCat] = useState<CategoryId>("food");
+  const [billName, setBillName] = useState("");
+  const [billAmt, setBillAmt] = useState("");
+  const [billWallet, setBillWallet] = useState(wallets[0]?.id ?? "mae");
+  const [billCat, setBillCat] = useState<CategoryId>("bills");
+  const [billDay, setBillDay] = useState("1");
+  const [capCat, setCapCat] = useState<CategoryId>("food");
+  const [capRm, setCapRm] = useState("");
 
   useEffect(() => {
     setLimitRm(String(Math.round(settings.monthly_budget_sen / 100)));
@@ -362,6 +400,223 @@ export function Setup({
             + Add Wallet
           </button>
         </div>
+      </div>
+
+      <h2>Recurring Bills &amp; Subscriptions</h2>
+      <div className="card tight">
+        <details>
+          <summary>
+            <span>📅 Manage monthly bills</span>
+            <span className="small">{recurringBills.length}</span>
+          </summary>
+          {recurringBills.map((b) => {
+            const paid = b.last_paid_month === month;
+            return (
+              <div key={b.id} className="audit-row">
+                <div>
+                  <b>{b.name}</b> • <span className="num">{rm(b.amount_sen)}</span>
+                  <div className="small">
+                    Day {b.due_day} • {walletOf(b.wallet, wallets).short} • {paid ? "Paid ✓" : "Unpaid"}
+                  </div>
+                </div>
+                <div className="row-start" style={{ gap: 6 }}>
+                  {!paid && (
+                    <button
+                      className="btn alt sm"
+                      onClick={async () => {
+                        await api.payRecurring(b.id, month);
+                        onToast(`Logged ${b.name}`);
+                        onDataChanged();
+                      }}
+                    >
+                      Paid
+                    </button>
+                  )}
+                  <button
+                    className="link"
+                    style={{ fontSize: 12 }}
+                    onClick={async () => {
+                      await api.deleteRecurring(b.id);
+                      onToast(`Removed ${b.name}`);
+                      onDataChanged();
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+          <div className="scroll-chips" style={{ marginTop: 6 }}>
+            {BILL_PRESETS.map((p) => (
+              <button
+                key={p.name}
+                type="button"
+                className="chip"
+                onClick={() => {
+                  setBillName(p.name);
+                  setBillAmt(p.amount);
+                  setBillCat(p.category);
+                  setBillDay(String(p.dueDay));
+                }}
+              >
+                {p.name}
+              </button>
+            ))}
+          </div>
+          <label htmlFor="bill-name">Bill Name</label>
+          <input id="bill-name" value={billName} onChange={(e) => setBillName(e.target.value)} placeholder="e.g. Unifi, Rent" />
+          <div className="grid2">
+            <div>
+              <label htmlFor="bill-amt">Amount (RM)</label>
+              <input id="bill-amt" type="number" step="0.01" value={billAmt} onChange={(e) => setBillAmt(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="bill-day">Due Day (1–31)</label>
+              <input id="bill-day" type="number" min="1" max="31" value={billDay} onChange={(e) => setBillDay(e.target.value)} />
+            </div>
+          </div>
+          <div className="grid2">
+            <div>
+              <label htmlFor="bill-w">Wallet</label>
+              <select id="bill-w" value={billWallet} onChange={(e) => setBillWallet(e.target.value)}>
+                {wallets.map((w) => (
+                  <option key={w.id} value={w.id}>{w.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="bill-c">Category</label>
+              <select id="bill-c" value={billCat} onChange={(e) => setBillCat(e.target.value as CategoryId)}>
+                {CATEGORIES.map((c) => (
+                  <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <button
+            className="btn alt"
+            disabled={!billName.trim() || parseRmToSen(billAmt) <= 0}
+            onClick={async () => {
+              try {
+                await api.createRecurring({
+                  name: billName.trim(),
+                  amount_sen: parseRmToSen(billAmt),
+                  wallet: billWallet,
+                  category: billCat,
+                  due_day: Math.min(31, Math.max(1, Number(billDay) || 1)),
+                });
+                setBillName("");
+                setBillAmt("");
+                onToast("Bill added!");
+                onDataChanged();
+              } catch (err) {
+                onToast(err instanceof ApiError ? err.message : "Could not add bill");
+              }
+            }}
+          >
+            + Add Recurring Bill
+          </button>
+        </details>
+      </div>
+
+      <h2>Smart Merchant Auto-Rules</h2>
+      <div className="card tight">
+        <details>
+          <summary>
+            <span>🧠 Auto-categorize repeat merchants</span>
+            <span className="small">{rules.length}</span>
+          </summary>
+          {rules.map((r) => (
+            <div key={r.id} className="audit-row">
+              <span>
+                <b>{r.pattern}</b> → {catOf(r.category).icon} {catOf(r.category).name}
+              </span>
+              <button
+                className="link"
+                style={{ fontSize: 12 }}
+                onClick={async () => {
+                  await api.deleteRule(r.id);
+                  onToast("Rule removed");
+                  onDataChanged();
+                }}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+          <label htmlFor="rule-pat">Merchant keyword</label>
+          <input id="rule-pat" value={rulePattern} onChange={(e) => setRulePattern(e.target.value)} placeholder="e.g. Kopi Saigon, Setel" />
+          <label htmlFor="rule-cat">Assign Category</label>
+          <select id="rule-cat" value={ruleCat} onChange={(e) => setRuleCat(e.target.value as CategoryId)}>
+            {CATEGORIES.map((c) => (
+              <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+            ))}
+          </select>
+          <button
+            className="btn alt"
+            disabled={rulePattern.trim().length < 2}
+            onClick={async () => {
+              await api.createRule({ pattern: rulePattern.trim(), category: ruleCat });
+              setRulePattern("");
+              onToast("Auto-rule saved!");
+              onDataChanged();
+            }}
+          >
+            + Save Rule
+          </button>
+        </details>
+      </div>
+
+      <h2>Category Monthly Caps</h2>
+      <div className="card tight">
+        <details>
+          <summary>
+            <span>🎯 Per-category limits &amp; 80% alerts</span>
+            <span className="small">{Object.keys(categoryBudgets).length}</span>
+          </summary>
+          {Object.entries(categoryBudgets).map(([cid, limit]) => (
+            <div key={cid} className="audit-row">
+              <span>
+                {catOf(cid).icon} {catOf(cid).name}
+              </span>
+              <div className="row-start" style={{ gap: 6 }}>
+                <b className="num">{rm(limit)}</b>
+                <button
+                  className="link"
+                  style={{ fontSize: 12 }}
+                  onClick={async () => {
+                    await api.setCategoryBudget(cid as CategoryId, 0);
+                    onToast("Cap cleared");
+                    onDataChanged();
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          ))}
+          <div className="grid2" style={{ marginTop: 8 }}>
+            <select value={capCat} onChange={(e) => setCapCat(e.target.value as CategoryId)}>
+              {CATEGORIES.map((c) => (
+                <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+              ))}
+            </select>
+            <input type="number" step="50" min="10" placeholder="RM cap" value={capRm} onChange={(e) => setCapRm(e.target.value)} />
+          </div>
+          <button
+            className="btn alt"
+            disabled={parseRmToSen(capRm) < 1000}
+            onClick={async () => {
+              await api.setCategoryBudget(capCat, parseRmToSen(capRm));
+              setCapRm("");
+              onToast("Category cap saved!");
+              onDataChanged();
+            }}
+          >
+            Save Cap
+          </button>
+        </details>
       </div>
 
       <h2>Passkeys (Face ID / Touch ID)</h2>

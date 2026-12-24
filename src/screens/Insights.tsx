@@ -5,10 +5,13 @@ import {
   CATEGORIES,
   daysInMonth,
   formatMonthLabel,
+  netSen,
   nowMY,
   rm,
   shiftMonth,
   walletOf,
+  type CategoryBudgets,
+  type CategoryId,
   type Transaction,
   type WalletDef,
 } from "../core.ts";
@@ -18,6 +21,8 @@ export function Insights({
   insights,
   wallets,
   transactions,
+  categoryBudgets,
+  onSaveCategoryBudget,
   onChangeMonth,
   onOpenTx,
 }: {
@@ -25,12 +30,15 @@ export function Insights({
   insights: InsightsData | null;
   wallets: WalletDef[];
   transactions: Transaction[];
+  categoryBudgets: CategoryBudgets;
+  onSaveCategoryBudget: (category: CategoryId, limitSen: number) => Promise<void>;
   onChangeMonth: (month: string) => void;
   onOpenTx: (tx: Transaction) => void;
 }) {
   const [range, setRange] = useState<7 | 14>(7);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [openCat, setOpenCat] = useState<string | null>(null);
+  const [capInput, setCapInput] = useState("");
   const my = nowMY();
   const isCurrentMonth = month === my.month;
 
@@ -54,7 +62,7 @@ export function Insights({
 
   const elapsedDays = isCurrentMonth ? Math.max(1, Number(my.date.slice(8, 10))) : daysInMonth(month);
   const largestSen = useMemo(
-    () => transactions.reduce((m, t) => Math.max(m, t.amount_sen), 0),
+    () => transactions.reduce((m, t) => Math.max(m, netSen(t)), 0),
     [transactions]
   );
 
@@ -193,21 +201,32 @@ export function Insights({
         <DailyBarChart points={dayPoints} selectedIso={selectedDay} onSelect={setSelectedDay} />
       </div>
 
-      <h2>Category Breakdown (Tap to drill down)</h2>
+      <h2>Category Breakdown (Tap for drill-down &amp; caps)</h2>
       {sortedCats.length === 0 ? (
         <div className="card sub" style={{ textAlign: "center" }}>
           No categorized transactions yet.
         </div>
       ) : (
         sortedCats.map((c) => {
+          const cap = categoryBudgets[c.id] ?? 0;
           const pct = Math.round((c.sen / total) * 100);
+          const capRatio = cap > 0 ? c.sen / cap : 0;
+          const barWidth = cap > 0 ? Math.min(100, Math.round(capRatio * 100)) : pct;
+          const barColor = cap > 0 ? (capRatio > 1 ? "var(--danger)" : capRatio >= 0.8 ? "var(--warn)" : c.color) : c.color;
           const isOpen = openCat === c.id;
           const items = isOpen ? transactions.filter((t) => t.category === c.id) : [];
           return (
             <div key={c.id} className="card tight">
               <div
                 style={{ cursor: "pointer" }}
-                onClick={() => setOpenCat(isOpen ? null : c.id)}
+                onClick={() => {
+                  if (isOpen) {
+                    setOpenCat(null);
+                  } else {
+                    setOpenCat(c.id);
+                    setCapInput(cap > 0 ? String(Math.round(cap / 100)) : "");
+                  }
+                }}
               >
                 <div className="row">
                   <span className="row-start">
@@ -215,21 +234,44 @@ export function Insights({
                     <b>{c.name}</b>
                   </span>
                   <span className="num">
-                    <b>{rm(c.sen)}</b> <span className="small">{pct}% {isOpen ? "▴" : "▾"}</span>
+                    <b>{rm(c.sen)}</b>{" "}
+                    <span className="small">
+                      {cap > 0 ? `/ ${rm(cap).replace(".00", "")}` : `${pct}%`} {isOpen ? "▴" : "▾"}
+                    </span>
                   </span>
                 </div>
                 <div className="bar">
-                  <i style={{ width: `${pct}%`, background: c.color }} />
+                  <i style={{ width: `${barWidth}%`, background: barColor }} />
                 </div>
               </div>
               {isOpen && (
                 <div style={{ marginTop: 8, paddingTop: 6, borderTop: "1px solid var(--line)" }}>
+                  <div className="row" style={{ gap: 6, marginBottom: 8 }}>
+                    <input
+                      type="number"
+                      min="0"
+                      step="50"
+                      placeholder="Monthly cap (RM)"
+                      value={capInput}
+                      onChange={(e) => setCapInput(e.target.value)}
+                      style={{ padding: "8px 10px" }}
+                    />
+                    <button
+                      className="btn alt sm"
+                      onClick={() => {
+                        const sen = capInput.trim() ? Math.round(Number(capInput) * 100) : 0;
+                        void onSaveCategoryBudget(c.id, sen);
+                      }}
+                    >
+                      {capInput.trim() ? "Set Cap" : "Clear"}
+                    </button>
+                  </div>
                   {items.map((i) => (
                     <button key={i.id} className="tx-inline" onClick={() => onOpenTx(i)}>
                       <span>
                         {i.merchant} • <span className="small">{walletOf(i.wallet, wallets).short}</span>
                       </span>
-                      <b className="num">{rm(i.amount_sen)} ›</b>
+                      <b className="num">{rm(netSen(i))} ›</b>
                     </button>
                   ))}
                 </div>

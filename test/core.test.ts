@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   WALLETS,
+  applyMerchantRules,
   inferCategory,
   inferWalletFromCard,
   isDate,
   isLikelySpendingNotification,
   isMonth,
   isTime,
+  netSen,
   parseExpenseText,
   parseRmToSen,
   rm,
@@ -155,6 +157,7 @@ describe("PII stripping & Malaysian parsers", () => {
         tx_date: "2026-12-24",
         tx_time: "12:00",
         amount_sen: 1250,
+        reimbursed_sen: 0,
         wallet: "mae",
         category: "food",
         merchant: "+EvilCorp",
@@ -167,5 +170,49 @@ describe("PII stripping & Malaysian parsers", () => {
     ]);
     expect(csv).toContain(`"'+EvilCorp"`);
     expect(csv).toContain(`"Quote ""test"""`);
+  });
+
+  it("handles split-bill net math, merchant rules, and multi-line TNG OCR text", () => {
+    expect(netSen({ amount_sen: 8000, reimbursed_sen: 6000 })).toBe(2000);
+    expect(netSen({ amount_sen: 1000, reimbursed_sen: 1500 })).toBe(0);
+    expect(
+      validateTransactionInput({
+        amount_sen: 5000,
+        reimbursed_sen: 6000,
+        tx_date: "2026-12-24",
+        tx_time: "12:00",
+        wallet: "tng",
+        category: "food",
+        merchant: "Mamak",
+      }).ok
+    ).toBe(false);
+
+    const ruled = applyMerchantRules(
+      {
+        tx_date: "2026-12-24",
+        tx_time: "12:00",
+        amount_sen: 1500,
+        wallet: "mae",
+        category: "other",
+        merchant: "Kopi Saigon Bangsar",
+        note: "",
+        source: "apple_pay",
+      },
+      [
+        { id: "r1", pattern: "kopi", category: "shopping", wallet: null, created_at: 1 },
+        { id: "r2", pattern: "kopi saigon", category: "food", wallet: "tng", created_at: 2 },
+      ]
+    );
+    expect(ruled.category).toBe("food");
+    expect(ruled.wallet).toBe("tng");
+
+    const ocr = "Payment Successful\n-RM 12.50\nPaid to\nRestoran Ali Maju\nTouch 'n Go eWallet\n24/12/2026 16:00";
+    const parsed = parseExpenseText(ocr, { date: "2026-12-24", time: "16:00", month: "2026-12" });
+    expect(parsed).toMatchObject({
+      amount_sen: 1250,
+      wallet: "tng",
+      merchant: "Restoran Ali Maju",
+      category: "food",
+    });
   });
 });

@@ -443,6 +443,89 @@ describe("custom banks & e-wallets", () => {
   });
 });
 
+describe("power features: split-bill, rules, category caps, recurring bills", () => {
+  it("computes net spend for split bills, encrypts rules/bills in D1, applies rules on webhooks, and pays bills", async () => {
+    // 1. Split-bill transaction: RM 80 paid, RM 60 reimbursed -> RM 20 net
+    await req("/api/transactions", "POST", {
+      tx_date: "2026-12-24",
+      tx_time: "20:00",
+      amount_sen: 8000,
+      reimbursed_sen: 6000,
+      wallet: "mae",
+      category: "food",
+      merchant: "Mamak Group Dinner",
+      note: "Friends DuitNow back",
+    });
+
+    // 2. Category cap
+    const caps: any = await (
+      await req("/api/category-budgets", "PUT", { category: "food", limit_sen: 50000 })
+    ).json();
+    expect(caps.food).toBe(50000);
+
+    // 3. Encrypted Merchant Auto-Rule
+    const rule: any = await (
+      await req("/api/rules", "POST", { pattern: "Mystery Shop", category: "health", wallet: "tng" })
+    ).json();
+    const rawRule = dbRef.raw.prepare("SELECT pattern_enc FROM merchant_rules WHERE id = ?").get(rule.id) as any;
+    expect(rawRule.pattern_enc).toMatch(/^v1:/);
+    expect(rawRule.pattern_enc).not.toContain("Mystery Shop");
+
+    // Apple Pay webhook applies rule automatically
+    const tok: any = await (
+      await req("/api/tokens", "POST", { label: "Hook", scope: "webhook_write" })
+    ).json();
+    await req(
+      "/api/webhook/apple-pay",
+      "POST",
+      { amount: "15.00", merchant: "Mystery Shop KL", card_or_pass: "MAE", timestamp: "2026-12-24T15:00:00+08:00" },
+      { authorization: `Bearer ${tok.token}` },
+      ""
+    );
+    const txs: any = await (await req("/api/transactions?month=2026-12")).json();
+    const ruledTx = txs.find((t: any) => t.merchant === "Mystery Shop KL");
+    expect(ruledTx.category).toBe("health");
+    expect(ruledTx.wallet).toBe("tng");
+
+    // 4. Recurring bill encrypted in D1 + included in upcoming_bills_sen
+    const bill: any = await (
+      await req("/api/recurring", "POST", {
+        name: "Unifi Secret Home",
+        amount_sen: 12900,
+        wallet: "islam",
+        category: "bills",
+        due_day: 15,
+      })
+    ).json();
+    const rawBill = dbRef.raw.prepare("SELECT name_enc FROM recurring_bills WHERE id = ?").get(bill.id) as any;
+    expect(rawBill.name_enc).toMatch(/^v1:/);
+    expect(rawBill.name_enc).not.toContain("Unifi Secret Home");
+
+    const ins1: any = await (await req("/api/insights?month=2026-12")).json();
+    expect(ins1.gross_sen).toBe(9500);
+    expect(ins1.reimbursed_total_sen).toBe(6000);
+    expect(ins1.total_sen).toBe(3500); // RM 20 net + RM 15
+    expect(ins1.upcoming_bills_sen).toBe(12900);
+    expect(ins1.category_budgets.food).toBe(50000);
+
+    // Mark bill paid -> logs tx and zeroes upcoming_bills_sen for 2026-12
+    const paid: any = await (
+      await req(`/api/recurring/${bill.id}/pay`, "POST", { month: "2026-12" })
+    ).json();
+    expect(paid.bill.last_paid_month).toBe("2026-12");
+
+    const ins2: any = await (await req("/api/insights?month=2026-12")).json();
+    expect(ins2.upcoming_bills_sen).toBe(0);
+    expect(ins2.total_sen).toBe(16400); // 3500 + 12900
+
+    // Clear category cap
+    const cleared: any = await (
+      await req("/api/category-budgets", "PUT", { category: "food", limit_sen: 0 })
+    ).json();
+    expect(cleared.food).toBeUndefined();
+  });
+});
+
 describe("AI fallback & MCP scopes", () => {
   it("falls back cleanly to local parser when no AI keys are configured", async () => {
     const res: any = await (

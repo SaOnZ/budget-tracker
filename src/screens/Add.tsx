@@ -11,6 +11,7 @@ import {
   type WalletId,
 } from "../core.ts";
 import { compressImageToDataUrl } from "../photo.ts";
+import { enqueueOfflineTx } from "../offline.ts";
 
 type Mode = "hub" | "receipt" | "text" | "manual" | "shortcut" | "busy" | "confirm";
 
@@ -118,22 +119,40 @@ export function Add({
     }
     setSaving(true);
     setError("");
+    const payload: TransactionInput = {
+      tx_date: txDate,
+      tx_time: txTime,
+      amount_sen,
+      reimbursed_sen: 0,
+      wallet,
+      category,
+      merchant: merchant.trim(),
+      note: note.trim(),
+      source,
+    };
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      enqueueOfflineTx(payload);
+      onToast("Saved offline — will sync when online");
+      onSaved(txDate, keepOpen);
+      if (keepOpen) resetFormForNext();
+      return;
+    }
+
     try {
-      await api.createTx({
-        tx_date: txDate,
-        tx_time: txTime,
-        amount_sen,
-        wallet,
-        category,
-        merchant: merchant.trim(),
-        note: note.trim(),
-        source,
-      });
+      await api.createTx(payload);
       onToast(`Saved RM ${(amount_sen / 100).toFixed(2)}`);
       onSaved(txDate, keepOpen);
       if (keepOpen) resetFormForNext();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not save spending");
+      if (!(err instanceof ApiError)) {
+        enqueueOfflineTx(payload);
+        onToast("No signal — saved offline to sync later");
+        onSaved(txDate, keepOpen);
+        if (keepOpen) resetFormForNext();
+        return;
+      }
+      setError(err.message);
     } finally {
       setSaving(false);
     }

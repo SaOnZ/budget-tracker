@@ -50,6 +50,7 @@ export interface Transaction {
   tx_date: string;
   tx_time: string;
   amount_sen: number;
+  reimbursed_sen: number;
   wallet: WalletId;
   category: CategoryId;
   merchant: string;
@@ -65,11 +66,55 @@ export interface TransactionInput {
   tx_date: string;
   tx_time: string;
   amount_sen: number;
+  reimbursed_sen?: number;
   wallet: WalletId;
   category: CategoryId;
   merchant: string;
   note: string;
   source: SourceId;
+}
+
+export interface MerchantRule {
+  id: string;
+  pattern: string;
+  category: CategoryId;
+  wallet: WalletId | null;
+  created_at: number;
+}
+
+export type CategoryBudgets = Record<string, number>;
+
+export interface RecurringBill {
+  id: string;
+  name: string;
+  amount_sen: number;
+  wallet: WalletId;
+  category: CategoryId;
+  due_day: number;
+  active: boolean;
+  last_paid_month: string | null;
+  created_at: number;
+}
+
+export function netSen(tx: { amount_sen: number; reimbursed_sen?: number }): number {
+  return Math.max(0, tx.amount_sen - (tx.reimbursed_sen ?? 0));
+}
+
+export function applyMerchantRules(draft: TransactionInput, rules: MerchantRule[]): TransactionInput {
+  if (!rules.length) return draft;
+  const hay = `${draft.merchant} ${draft.note}`.toLowerCase();
+  const sorted = [...rules].sort((a, b) => b.pattern.length - a.pattern.length);
+  for (const r of sorted) {
+    const p = r.pattern.toLowerCase().trim();
+    if (p.length >= 2 && hay.includes(p)) {
+      return {
+        ...draft,
+        category: r.category,
+        wallet: r.wallet ?? draft.wallet,
+      };
+    }
+  }
+  return draft;
 }
 
 export const WALLET_KINDS: readonly WalletKind[] = ["bank", "ewallet", "card", "cash"];
@@ -375,11 +420,11 @@ export function parseExpenseText(
   fallbackNow = nowMY(),
   wallets: WalletDef[] = WALLETS
 ): TransactionInput | null {
-  const cleaned = stripPii(raw).slice(0, 500);
+  const cleaned = stripPii(raw).slice(0, 1200);
   if (!cleaned) return null;
 
   const amtMatch =
-    cleaned.match(/(?:rm|myr)\s*(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)/i) ??
+    cleaned.match(/[-−]?\s*(?:rm|myr)\s*(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)/i) ??
     cleaned.match(/(\d{1,6}(?:\.\d{1,2})?)\s*(?:rm|myr|ringgit)/i) ??
     cleaned.match(/\b(\d{1,5}(?:\.\d{1,2})?)\b/);
 
@@ -390,11 +435,54 @@ export function parseExpenseText(
   const category = inferCategory(cleaned);
   const matchedWallet = walletOf(wallet, wallets);
 
-  let merchant = cleaned
-    .replace(/(?:rm|myr)\s*\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?/gi, " ")
-    .replace(/\d{1,6}(?:\.\d{1,2})?\s*(?:rm|myr|ringgit)/gi, " ")
-    .replace(/\b\d+(?:\.\d{1,2})?\b/g, " ")
-    .replace(/\b(pakai|guna|using|via|with|from|rhb\s*bank|rhb|bank\s*islam|bimb|maybank|mae|tng|ewallet|touch\s*n\s*go|cash|tunai|rm|myr|log|spent|bayar|beli|isi|topup|top\s*up|add|record|at|di|ke|for|on|my|i|just|paid|bought)\b/gi, " ");
+  // Extract merchant cleanly from multi-line Malaysian receipt OCR text (e.g. TNG, MAE, RHB, BIMB)
+  let merchant = "";
+  if (cleaned.includes("\n")) {
+    const lines = cleaned
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length >= 2);
+    const ignoreLine =
+      /^(payment successful|successful|completed|duitnow|duitnow qr|qr pay|touch\s*['’]?\s*n\s*go|tng\s*ewallet|mae|maybank|rhb|bank islam|bimb|done|share|receipt|date|time|ref|reference|status|transaction|amount|total|paid from|from|e-?wallet|balance|thank you|go\s*rewards|wallet|method|details|id)$/i;
+
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      const inlineLabel = l.match(/^(?:paid to|pay to|merchant|recipient|transfer to|to|store|shop|outlet)\s*[:\-]?\s+(.{2,80})$/i);
+      if (inlineLabel && !/^(rm|myr)\s*\d/i.test(inlineLabel[1]) && !ignoreLine.test(inlineLabel[1].trim())) {
+        merchant = inlineLabel[1].trim();
+        break;
+      }
+      if (/^(?:paid to|pay to|merchant|recipient|transfer to|to)$/i.test(l) && lines[i + 1]) {
+        const next = lines[i + 1].trim();
+        if (!/^(rm|myr)\s*\d/i.test(next) && !ignoreLine.test(next)) {
+          merchant = next;
+          break;
+        }
+      }
+    }
+
+    if (!merchant) {
+      const fallbackLine = lines.find(
+        (l) =>
+          !ignoreLine.test(l) &&
+          !/(?:rm|myr)\s*\d/i.test(l) &&
+          !/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(l) &&
+          !/^\d{1,2}:\d{2}/.test(l) &&
+          !/^[\d\s\-:]+$/.test(l) &&
+          !/\[[A-Z_]+REDACTED\]/.test(l) &&
+          /[a-zA-Z]{2,}/.test(l)
+      );
+      if (fallbackLine) merchant = fallbackLine;
+    }
+  }
+
+  if (!merchant) {
+    merchant = cleaned
+      .replace(/(?:rm|myr)\s*\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?/gi, " ")
+      .replace(/\d{1,6}(?:\.\d{1,2})?\s*(?:rm|myr|ringgit)/gi, " ")
+      .replace(/\b\d+(?:\.\d{1,2})?\b/g, " ")
+      .replace(/\b(pakai|guna|using|via|with|from|rhb\s*bank|rhb|bank\s*islam|bimb|maybank|mae|tng|ewallet|touch\s*n\s*go|cash|tunai|rm|myr|log|spent|bayar|beli|isi|topup|top\s*up|add|record|at|di|ke|for|on|my|i|just|paid|bought)\b/gi, " ");
+  }
 
   if (matchedWallet.name.length >= 2) {
     merchant = merchant.replace(new RegExp(`\\b${escapeRegExp(matchedWallet.name)}\\b`, "gi"), " ");
@@ -416,8 +504,9 @@ export function parseExpenseText(
     tx_date: fallbackNow.date,
     tx_time: fallbackNow.time,
     amount_sen,
+    reimbursed_sen: 0,
     wallet,
-    category,
+    category: inferCategory(`${merchant} ${cleaned}`),
     merchant,
     note: "",
     source: "text_ai",
@@ -433,6 +522,10 @@ export function validateTransactionInput(
   const amount_sen = Number(raw.amount_sen);
   if (!Number.isInteger(amount_sen) || amount_sen <= 0 || amount_sen > MAX_AMOUNT_SEN) {
     return { ok: false, error: "Amount must be a positive number in sen (max RM 1,000,000)" };
+  }
+  const reimbursed_sen = raw.reimbursed_sen === undefined || raw.reimbursed_sen === null ? 0 : Number(raw.reimbursed_sen);
+  if (!Number.isInteger(reimbursed_sen) || reimbursed_sen < 0 || reimbursed_sen > amount_sen) {
+    return { ok: false, error: "Reimbursed amount must be between RM 0 and the total amount" };
   }
   const tx_date = raw.tx_date;
   if (!isDate(tx_date)) return { ok: false, error: "Invalid date (expected YYYY-MM-DD)" };
@@ -452,7 +545,7 @@ export function validateTransactionInput(
 
   return {
     ok: true,
-    data: { id, tx_date, tx_time, amount_sen, wallet: raw.wallet, category: raw.category, merchant, note, source },
+    data: { id, tx_date, tx_time, amount_sen, reimbursed_sen, wallet: raw.wallet, category: raw.category, merchant, note, source },
   };
 }
 
@@ -464,7 +557,7 @@ export function safeCsvCell(value: unknown): string {
 }
 
 export function transactionsToCsv(list: Transaction[], wallets: WalletDef[] = WALLETS): string {
-  const header = ["Date", "Time", "Merchant", "Category", "Wallet", "Amount_RM", "Source", "Note", "Audit_ID"];
+  const header = ["Date", "Time", "Merchant", "Category", "Wallet", "Amount_RM", "Reimbursed_RM", "Net_RM", "Source", "Note", "Audit_ID"];
   const rows = list.map((t) =>
     [
       t.tx_date,
@@ -473,6 +566,8 @@ export function transactionsToCsv(list: Transaction[], wallets: WalletDef[] = WA
       catOf(t.category).name,
       walletOf(t.wallet, wallets).name,
       (t.amount_sen / 100).toFixed(2),
+      ((t.reimbursed_sen ?? 0) / 100).toFixed(2),
+      (netSen(t) / 100).toFixed(2),
       SOURCE_LABELS[t.source] ?? t.source,
       t.note,
       t.audit_id,
