@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: build-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Type-check and build
+        run: npm run build
+
+      - name: Secret leak guard
+        run: |
+          set -euo pipefail
+
+          # Fail if sensitive local files are ever tracked in Git
+          forbidden=$(git ls-files | grep -E '(^|/)\.dev\.vars$|(^|/)\.env(\.[^e]|$)|(^|/)\.local-shortcuts/|\.pem$|\.key$' || true)
+          if [ -n "$forbidden" ]; then
+            echo "::error::Forbidden sensitive file(s) tracked in Git:"
+            echo "$forbidden"
+            exit 1
+          fi
+
+          # Scan tracked text files (excluding this workflow and lockfile) for secret patterns
+          pattern='dl_(wh|mcp)_[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{35}|gsk_[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|sk-(proj-|ant-)?[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'
+          if git grep -nIE "$pattern" -- . ':!.github/workflows/ci.yml' ':!package-lock.json'; then
+            echo "::error::Potential secret or real token pattern detected above."
+            exit 1
+          fi
+
+          echo "Secret leak guard passed."
