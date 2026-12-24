@@ -524,6 +524,37 @@ describe("power features: split-bill, rules, category caps, recurring bills", ()
     ).json();
     expect(cleared.food).toBeUndefined();
   });
+
+  it("logs interactive Back Tap quick-log entries directly via webhook_write token", async () => {
+    const tok: any = await (
+      await req("/api/tokens", "POST", { label: "Quick Log", scope: "webhook_write" })
+    ).json();
+    const res: any = await (
+      await req(
+        "/api/webhook/quick-log",
+        "POST",
+        {
+          amount: "12.50",
+          merchant: "Nasi Lemak",
+          category: "🍜 Food & Drinks",
+          wallet: "TNG eWallet",
+        },
+        { authorization: `Bearer ${tok.token}` },
+        ""
+      )
+    ).json();
+    expect(res.ok).toBe(true);
+    expect(res.summary).toContain("RM 12.50");
+    expect(res.summary).toContain("Nasi Lemak");
+
+    const txs: any = await (await req("/api/transactions")).json();
+    expect(txs[0]).toMatchObject({
+      amount_sen: 1250,
+      merchant: "Nasi Lemak",
+      category: "food",
+      wallet: "tng",
+    });
+  });
 });
 
 describe("AI fallback & MCP scopes", () => {

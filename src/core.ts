@@ -235,6 +235,24 @@ export function walletOf(id: string, wallets: WalletDef[] = WALLETS): WalletDef 
 export const catOf = (id: string): CategoryDef =>
   CATEGORIES.find((c) => c.id === id) ?? CATEGORIES[8];
 
+export function resolveCategoryId(raw: unknown, fallbackText = ""): CategoryId {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim().toLowerCase();
+    if (CATEGORY_IDS.includes(trimmed as CategoryId)) return trimmed as CategoryId;
+    const stripped = trimmed.replace(/^[^\p{L}\p{N}]+/u, "").trim();
+    if (stripped) {
+      const byName = CATEGORIES.find(
+        (c) =>
+          c.name.toLowerCase() === stripped ||
+          stripped.includes(c.name.toLowerCase()) ||
+          c.name.toLowerCase().startsWith(stripped)
+      );
+      if (byName) return byName.id;
+    }
+  }
+  return inferCategory(fallbackText);
+}
+
 export function rm(sen: number): string {
   const safe = Number.isFinite(sen) ? Math.round(sen) : 0;
   const abs = Math.abs(safe) / 100;

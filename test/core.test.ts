@@ -11,6 +11,7 @@ import {
   netSen,
   parseExpenseText,
   parseRmToSen,
+  resolveCategoryId,
   rm,
   safeCsvCell,
   stripPii,
@@ -214,5 +215,9 @@ describe("PII stripping & Malaysian parsers", () => {
       merchant: "Restoran Ali Maju",
       category: "food",
     });
+
+    expect(resolveCategoryId("🍜 Food & Drinks")).toBe("food");
+    expect(resolveCategoryId("⛽ Transport & Petrol")).toBe("transport");
+    expect(resolveCategoryId("bills")).toBe("bills");
   });
 });

@@ -10,6 +10,7 @@ import {
   nowMY,
   parseExpenseText,
   parseRmToSen,
+  resolveCategoryId,
   rm,
   stripPii,
   transactionsToCsv,
@@ -135,6 +136,44 @@ async function handleWebhook(
     return bad("Invalid JSON");
   }
   if (!body || typeof body !== "object") return bad();
+
+  if (kind === "quick-log") {
+    const wallets = await listWallets(env);
+    const amount_sen = parseRmToSen(body.amount ?? body.amount_rm);
+    const merchant = typeof body.merchant === "string" ? body.merchant.trim().slice(0, 120) : "";
+    const rawWallet = typeof body.wallet === "string" ? body.wallet.trim() : "";
+    const wallet = wallets.some((w) => w.id === rawWallet)
+      ? rawWallet
+      : inferWalletFromCard(rawWallet, wallets);
+    const category = resolveCategoryId(body.category, merchant);
+    const my = parseTimestampToMY(body.timestamp);
+    const note = typeof body.note === "string" && body.note.trim() ? body.note.trim().slice(0, 300) : "Quick Log";
+
+    const validated = validateTransactionInput(
+      {
+        amount_sen,
+        reimbursed_sen: 0,
+        merchant: merchant || "Quick Expense",
+        wallet,
+        category,
+        tx_date: my.date,
+        tx_time: my.time,
+        note,
+        source: "manual",
+      },
+      "manual",
+      wallets.map((w) => w.id)
+    );
+    if (!validated.ok) return bad(validated.error);
+
+    const saved = await insertTransaction(env, validated.data, { deduplicate: false });
+    const wShort = walletOf(validated.data.wallet, wallets).short;
+    return json({
+      ok: true,
+      id: saved.id,
+      summary: `Logged ${rm(validated.data.amount_sen)} • ${validated.data.merchant} (${wShort})`,
+    });
+  }
 
   if (kind === "apple-pay") {
     const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
