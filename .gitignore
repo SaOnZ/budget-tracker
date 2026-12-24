@@ -8,3 +8,4 @@ dist/
 *.key
 .DS_Store
 .superpowers/
+.local-shortcuts/
