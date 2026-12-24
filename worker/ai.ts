@@ -201,11 +201,17 @@ async function callWorkersAi(env: Env, systemPrompt: string, userText: string, i
 
 export async function extractExpense(
   env: Env,
-  input: { image?: string; text?: string; source?: SourceId; wallets?: WalletDef[] }
+  input: {
+    image?: string;
+    text?: string;
+    source?: SourceId;
+    wallets?: WalletDef[];
+    fallbackNow?: { date: string; time: string; month: string };
+  }
 ): Promise<{ draft: TransactionInput; provider: string }> {
   const wallets = input.wallets?.length ? input.wallets : WALLETS;
   const extractPrompt = buildExtractPrompt(wallets);
-  const now = nowMY();
+  const now = input.fallbackNow ?? nowMY();
   const safeText = input.text ? stripPii(input.text).slice(0, 1500) : "";
   const defaultSource: SourceId = input.source ?? (input.image ? "receipt_ai" : "text_ai");
   const prompt = `Current Malaysia date/time: ${now.date} ${now.time}.\n${safeText || "Extract the expense from this receipt/DuitNow screenshot."}`;

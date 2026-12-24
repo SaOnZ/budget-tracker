@@ -2,13 +2,16 @@ import type { D1Database } from "@cloudflare/workers-types";
 import {
   inferCategory,
   inferWalletFromCard,
+  isLikelySpendingNotification,
   isMonth,
   nowMY,
   parseExpenseText,
   parseRmToSen,
+  rm,
   transactionsToCsv,
   validateTransactionInput,
   validateWalletInput,
+  walletOf,
 } from "../src/core.ts";
 import { chatWithBudget, extractExpense } from "./ai.ts";
 import {
@@ -160,6 +163,66 @@ async function handleWebhook(
       console.error("Webhook receipt AI error:", String(err));
       return json({ error: "Could not extract receipt details" }, 502);
     }
+  }
+
+  if (kind === "notification") {
+    const app = typeof body.app === "string" ? body.app.trim() : "";
+    const title = typeof body.title === "string" ? body.title.trim() : "";
+    const subtitle = typeof body.subtitle === "string" ? body.subtitle.trim() : "";
+    const notifBody = typeof body.body === "string" ? body.body.trim() : "";
+    const rawText = typeof body.text === "string" ? body.text.trim() : "";
+    const parts = [app, title, subtitle, notifBody || rawText].filter(Boolean);
+    const combined = parts.join("\n").trim();
+
+    const check = isLikelySpendingNotification(combined);
+    if (!check.ok) {
+      return json({ ok: true, ignored: true, saved: false, reason: check.reason, summary: "" });
+    }
+
+    const wallets = await listWallets(env);
+    const my = parseTimestampToMY(body.timestamp);
+    let draft;
+    let provider = "local-parser";
+    try {
+      const extracted = await extractExpense(env, {
+        text: combined,
+        source: "notification",
+        wallets,
+        fallbackNow: my,
+      });
+      draft = extracted.draft;
+      provider = extracted.provider;
+    } catch {
+      draft = parseExpenseText(combined, my, wallets);
+      if (draft) draft.source = "notification";
+    }
+
+    if (!draft) {
+      return json({ ok: true, ignored: true, saved: false, reason: "Could not parse spending amount", summary: "" });
+    }
+
+    // Use the exact notification delivery timestamp when supplied for accurate deduplication
+    if (body.timestamp) {
+      draft.tx_date = my.date;
+      draft.tx_time = my.time;
+    }
+
+    // Ensure bank app name/bundle ID helps disambiguate the wallet
+    if (!wallets.some((w) => w.id === draft.wallet)) {
+      draft.wallet = inferWalletFromCard(`${app} ${combined}`, wallets);
+    }
+
+    const saved = await insertTransaction(env, draft, { deduplicate: true });
+    const wName = walletOf(draft.wallet, wallets).short;
+    return json({
+      ok: true,
+      ignored: false,
+      duplicate: saved.duplicate,
+      saved: !saved.duplicate,
+      id: saved.id,
+      provider,
+      summary: saved.duplicate ? "" : `Logged ${rm(draft.amount_sen)} • ${draft.merchant} (${wName})`,
+    });
   }
 
   if (kind === "email") {

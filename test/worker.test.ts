@@ -264,6 +264,108 @@ describe("write-only webhooks & deduplication", () => {
       (await req("/api/webhook/apple-pay", "POST", payload, { authorization: `Bearer ${tok.token}` }, "")).status
     ).toBe(401);
   });
+
+  it("filters promo/incoming notifications, logs real spending, and deduplicates against Apple Pay", async () => {
+    const tok: any = await (
+      await req("/api/tokens", "POST", { label: "Alerts", scope: "webhook_write" })
+    ).json();
+    const auth = { authorization: `Bearer ${tok.token}` };
+
+    // Promo -> HTTP 200 ignored, no row written
+    const promo: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        { app: "TNG eWallet", title: "Promo", body: "Win up to RM 10,000 cashback!" },
+        auth,
+        ""
+      )
+    ).json();
+    expect(promo).toMatchObject({ ok: true, ignored: true, saved: false, summary: "" });
+
+    // Incoming transfer -> HTTP 200 ignored, no row written
+    const incoming: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        { app: "MAE", title: "DuitNow", body: "You received RM 50.00 from Ahmad" },
+        auth,
+        ""
+      )
+    ).json();
+    expect(incoming).toMatchObject({ ok: true, ignored: true, saved: false, summary: "" });
+
+    // Real spending notification -> logged with source 'notification' and summary
+    const real: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        {
+          app: "MAE",
+          title: "DuitNow QR Payment",
+          body: "You paid RM 14.50 to Village Park",
+          timestamp: "2026-12-24T12:00:00+08:00",
+        },
+        auth,
+        ""
+      )
+    ).json();
+    expect(real.ok).toBe(true);
+    expect(real.ignored).toBe(false);
+    expect(real.saved).toBe(true);
+    expect(real.duplicate).toBe(false);
+    expect(real.summary).toContain("RM 14.50");
+
+    // Duplicate notification within ±10 min -> skipped silently
+    const dup: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        {
+          app: "MAE",
+          title: "DuitNow QR Payment",
+          body: "You paid RM 14.50 to Village Park",
+          timestamp: "2026-12-24T12:03:00+08:00",
+        },
+        auth,
+        ""
+      )
+    ).json();
+    expect(dup).toMatchObject({ ok: true, ignored: false, duplicate: true, saved: false, summary: "" });
+
+    // Apple Pay tap + RHB bank push alert within ±10 min -> deduplicated into 1 tx
+    await req(
+      "/api/webhook/apple-pay",
+      "POST",
+      {
+        amount: "22.50",
+        merchant: "FamilyMart",
+        card_or_pass: "RHB Bank Debit",
+        timestamp: "2026-12-24T14:00:00+08:00",
+      },
+      auth,
+      ""
+    );
+    const rhbNotif: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        {
+          app: "RHB Mobile",
+          title: "Card Transaction",
+          body: "RM 22.50 spent at FamilyMart",
+          timestamp: "2026-12-24T14:02:00+08:00",
+        },
+        auth,
+        ""
+      )
+    ).json();
+    expect(rhbNotif).toMatchObject({ ok: true, duplicate: true, saved: false, summary: "" });
+
+    const list: any = await (await req("/api/transactions?month=2026-12")).json();
+    expect(list).toHaveLength(2);
+    expect(list.some((t: any) => t.source === "notification" && t.wallet === "mae")).toBe(true);
+  });
 });
 
 describe("custom banks & e-wallets", () => {

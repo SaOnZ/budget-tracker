@@ -370,6 +370,8 @@ export function Setup({
           <div className="small">
             Apple Pay: <code>POST /api/webhook/apple-pay</code>
             <br />
+            Bank Alerts: <code>POST /api/webhook/notification</code>
+            <br />
             DuitNow / Receipt: <code>POST /api/webhook/receipt</code>
             <br />
             Gmail Alert: <code>POST /api/webhook/email</code>

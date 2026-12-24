@@ -13,6 +13,7 @@ export type CategoryId =
 export type SourceId =
   | "manual"
   | "apple_pay"
+  | "notification"
   | "duitnow_ai"
   | "receipt_ai"
   | "text_ai"
@@ -116,6 +117,7 @@ export const CATEGORY_IDS: readonly CategoryId[] = CATEGORIES.map((c) => c.id);
 export const SOURCE_IDS: readonly SourceId[] = [
   "manual",
   "apple_pay",
+  "notification",
   "duitnow_ai",
   "receipt_ai",
   "text_ai",
@@ -127,6 +129,7 @@ export const SOURCE_IDS: readonly SourceId[] = [
 export const SOURCE_LABELS: Record<SourceId, string> = {
   manual: "Manual",
   apple_pay: "Apple Pay",
+  notification: "Bank Alert",
   duitnow_ai: "DuitNow AI",
   receipt_ai: "Receipt AI",
   text_ai: "Text AI",
@@ -288,21 +291,63 @@ export function inferWalletFromCard(label: string, wallets: WalletDef[] = WALLET
     if (idLow.length >= 3 && new RegExp(`\\b${escapeRegExp(idLow)}\\b`).test(low)) return w.id;
   }
 
-  // 2. Built-in Malaysian aliases
-  if (/(?:\brhb\b|rhb\s*bank)/.test(low) && wallets.some((w) => w.id === "rhb")) return "rhb";
-  if (/(bank\s*islam|b\.?\s*islam|bimb)/.test(low) && wallets.some((w) => w.id === "islam")) return "islam";
-  if (/(tng|touch\s*n\s*go|touch\s*&\s*go|ewallet|rfid)/.test(low) && wallets.some((w) => w.id === "tng")) return "tng";
-  if (/(mae|maybank|m2u)/.test(low) && wallets.some((w) => w.id === "mae")) return "mae";
+  // 2. Built-in Malaysian aliases (app names, card labels, bundle IDs)
+  if (/(?:\brhb\b|rhb\s*bank|rhb\s*mobile|rhbgroup)/.test(low) && wallets.some((w) => w.id === "rhb")) return "rhb";
+  if (/(bank\s*islam|b\.?\s*islam|bimb|go\s*by\s*bank\s*islam|bankislam)/.test(low) && wallets.some((w) => w.id === "islam")) return "islam";
+  if (/(tng|touch\s*n\s*go|touch\s*['’]?\s*n\s*go|tngdigital|ewallet|rfid)/.test(low) && wallets.some((w) => w.id === "tng")) return "tng";
+  if (/(mae|maybank|m2u|maybank2u)/.test(low) && wallets.some((w) => w.id === "mae")) return "mae";
   if (/(cash|tunai)/.test(low) && wallets.some((w) => w.id === "cash")) return "cash";
 
   // Fallback to default alias even if custom list omitted it
-  if (/(?:\brhb\b|rhb\s*bank)/.test(low)) return "rhb";
-  if (/(bank\s*islam|b\.?\s*islam|bimb)/.test(low)) return "islam";
-  if (/(tng|touch\s*n\s*go|touch\s*&\s*go|ewallet|rfid)/.test(low)) return "tng";
-  if (/(mae|maybank|m2u)/.test(low)) return "mae";
+  if (/(?:\brhb\b|rhb\s*bank|rhb\s*mobile|rhbgroup)/.test(low)) return "rhb";
+  if (/(bank\s*islam|b\.?\s*islam|bimb|go\s*by\s*bank\s*islam|bankislam)/.test(low)) return "islam";
+  if (/(tng|touch\s*n\s*go|touch\s*['’]?\s*n\s*go|tngdigital|ewallet|rfid)/.test(low)) return "tng";
+  if (/(mae|maybank|m2u|maybank2u)/.test(low)) return "mae";
   if (/(cash|tunai)/.test(low)) return "cash";
 
   return wallets[0]?.id ?? "mae";
+}
+
+/**
+ * Filters out OTP/TAC prompts, marketing promos, incoming transfers, refunds, and e-wallet reloads
+ * from iOS bank push notifications so only actual spending alerts get logged.
+ */
+export function isLikelySpendingNotification(
+  text: string
+): { ok: true } | { ok: false; reason: string } {
+  const cleaned = stripPii(text).toLowerCase();
+  if (!cleaned) return { ok: false, reason: "Empty notification" };
+
+  const hasAmount =
+    /(?:rm|myr)\s*\d/i.test(cleaned) ||
+    /\d+(?:\.\d{1,2})?\s*(?:rm|myr|ringgit)/i.test(cleaned);
+  if (!hasAmount) return { ok: false, reason: "No RM amount" };
+
+  const hasCompletedSpend =
+    /\b(paid|payment of|payment successful|spent|debited|deducted|charged|purchase of|transaction of|qr pay|duitnow qr)\b/i.test(
+      cleaned
+    );
+  const isOtpOrAuth =
+    /\b(otp|tac|verification code|pac|one-time password|approve|authorise|authorize|secure2u request)\b/i.test(
+      cleaned
+    );
+  if (isOtpOrAuth && !hasCompletedSpend) {
+    return { ok: false, reason: "OTP or auth prompt" };
+  }
+
+  const isPromo =
+    /\b(cashback|promo|promotion|voucher|win up to|reward|points|congratulations|limited time|exclusive|enjoy up to|discount up to|earn up to|campaign|lucky draw)\b/i.test(
+      cleaned
+    );
+  if (isPromo) return { ok: false, reason: "Promotional alert" };
+
+  const isIncomingOrReload =
+    /\b(you received|received rm|credited|incoming|refund|reload successful|top[- ]?up successful|added to your|deposited|salary|bonus|cash[- ]?in)\b/i.test(
+      cleaned
+    );
+  if (isIncomingOrReload) return { ok: false, reason: "Incoming, refund, or reload" };
+
+  return { ok: true };
 }
 
 export function inferCategory(text: string): CategoryId {

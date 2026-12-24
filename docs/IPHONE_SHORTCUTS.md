@@ -56,7 +56,19 @@ Usage: Right after paying via DuitNow QR, take a screenshot → tap **Share → 
 
 ---
 
-## 3. Siri / Action Button Quick Voice Log
+## 3. Bank Push Notification Auto-Log (`Notification` Automation)
+Automatically logs spending push alerts from **MAE**, **TNG eWallet**, **RHB Mobile**, and **Bank Islam** — including DuitNow QR — while ignoring OTP/TAC prompts, promos, incoming transfers, refunds, and e-wallet reloads. Duplicate alerts matching an Apple Pay tap within ±10 min are skipped silently.
+
+1. Import **`DuitLog - Bank Notification Helper.shortcut`** from `.local-shortcuts/`.
+2. Open **Shortcuts** → **Automation** tab → **`+`** → **Notification**.
+3. Pick **MAE**, **TNG eWallet**, **RHB Mobile**, and **Bank Islam** → **Run Immediately** → **New Blank Automation**.
+4. Add **`Run Shortcut`** → choose **`DuitLog - Bank Notification Helper`** → tap **`>`** → set **Input** to **`Shortcut Input`**.
+
+Endpoint: `POST /api/webhook/notification` (uses the same `webhook_write` token).
+
+---
+
+## 4. Siri / Action Button Quick Voice Log
 1. Create a Shortcut named `Log Spending`.
 2. Add **Dictate Text**.
 3. Add **Get Contents of URL**:
