@@ -1,0 +1,9 @@
+# Copy this file to .dev.vars for local development only. NEVER commit .dev.vars!
+# Generate strong random secrets with: openssl rand -base64 32
+
+APP_TOKEN=REPLACE_WITH_LONG_RANDOM_MASTER_TOKEN
+DATA_ENCRYPTION_KEY=REPLACE_WITH_LONG_RANDOM_32BYTE_ENCRYPTION_KEY
+
+# Optional free-tier AI keys (at least one recommended for DuitNow screenshot OCR)
+# GEMINI_API_KEY=REPLACE_WITH_GEMINI_API_KEY
+# GROQ_API_KEY=REPLACE_WITH_GROQ_API_KEY

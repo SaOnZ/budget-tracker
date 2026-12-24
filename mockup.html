@@ -1,0 +1,1305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>DuitLog — Personal Spending Tracker Mockup</title>
+<style>
+:root{
+  --bg:#f1f5f9;--card:#ffffff;--ink:#0f172a;--mute:#64748b;--line:#e2e8f0;
+  --acc:#0f766e;--acc-2:#14b8a6;--soft:#ccfbf1;--soft-ink:#115e59;
+  --warn:#d97706;--warn-soft:#fef3c7;--danger:#dc2626;--danger-soft:#fee2e2;
+  --shadow:0 2px 12px rgba(15,23,42,.06);--hero:linear-gradient(135deg,#0f766e,#0d9488 55%,#0284c7);
+  --hero-warn:linear-gradient(135deg,#b45309,#d97706 60%,#ea580c);
+  --hero-danger:linear-gradient(135deg,#991b1b,#dc2626 60%,#e11d48);
+  --frame-bg:#cbd5e1;
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    --bg:#0b1120;--card:#151f32;--ink:#f1f5f9;--mute:#94a3b8;--line:#243044;
+    --acc:#2dd4bf;--acc-2:#14b8a6;--soft:#134e4a;--soft-ink:#99f6e4;
+    --warn:#fbbf24;--warn-soft:#451a03;--danger:#f87171;--danger-soft:#450a0a;
+    --shadow:0 4px 18px rgba(0,0,0,.3);--frame-bg:#020617;
+  }
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{
+  font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  background:var(--frame-bg);color:var(--ink);
+  display:flex;justify-content:center;align-items:center;min-height:100dvh;
+}
+#phone{
+  position:relative;width:390px;height:min(844px,100dvh);
+  background:var(--bg);display:flex;flex-direction:column;overflow:hidden;
+  border-radius:44px;border:10px solid #0f172a;box-shadow:0 24px 70px rgba(0,0,0,.35);
+}
+@media(max-width:500px){
+  #phone{width:100%;height:100dvh;border:0;border-radius:0;box-shadow:none}
+}
+main{flex:1;overflow-y:auto;padding:calc(18px + env(safe-area-inset-top)) 16px 24px;scroll-behavior:smooth}
+main>*{animation:up .26s ease both}
+@keyframes up{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+nav{
+  display:flex;border-top:1px solid var(--line);background:var(--card);
+  padding:6px 4px calc(10px + env(safe-area-inset-bottom));z-index:5;
+}
+nav button{
+  flex:1;background:none;border:0;color:var(--mute);font:inherit;font-size:11px;font-weight:600;
+  padding:6px 2px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;border-radius:10px;
+}
+nav button span{font-size:20px;line-height:1}
+nav button.on{color:var(--acc)}
+button:active{transform:scale(.97)}
+
+.num{font-variant-numeric:tabular-nums}
+h1{font-size:24px;font-weight:800;letter-spacing:-.02em}
+h2{font-size:12px;text-transform:uppercase;color:var(--mute);margin:18px 4px 8px;letter-spacing:.06em;font-weight:700}
+.sub{font-size:13px;color:var(--mute)}
+.small{font-size:12px;color:var(--mute)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%}
+.row-start{display:flex;align-items:center;gap:10px}
+.header{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.icon-btn{
+  width:38px;height:38px;border-radius:12px;border:1px solid var(--line);background:var(--card);
+  color:var(--ink);font-size:17px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+}
+.card{background:var(--card);border-radius:16px;padding:14px;margin-bottom:10px;box-shadow:var(--shadow);border:1px solid var(--line)}
+button.card{display:block;width:100%;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.card.tight{padding:11px 12px}
+
+.hero{
+  background:var(--hero);color:#fff;border-radius:24px;padding:18px 16px;margin-bottom:12px;
+  text-align:center;box-shadow:0 10px 26px rgba(15,118,110,.28);
+}
+.hero.warn{background:var(--hero-warn);box-shadow:0 10px 26px rgba(217,119,6,.28)}
+.hero.danger{background:var(--hero-danger);box-shadow:0 10px 26px rgba(220,38,38,.3)}
+.ring{position:relative;width:176px;height:176px;margin:0 auto 10px}
+.ring svg{display:block;width:176px;height:176px;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:13;stroke-linecap:round}
+.ring .v{stroke:#fff;stroke-dasharray:465;transition:stroke-dashoffset .85s cubic-bezier(.2,.8,.2,1)}
+.ring-in{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:0 14px}
+.ring-in small{font-size:11px;opacity:.85;text-transform:uppercase;letter-spacing:.05em}
+.ring-in b{font-size:25px;font-weight:800;line-height:1.15;margin:2px 0}
+.ring-in span{font-size:12px;opacity:.92}
+.hero-stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.hero-stats div{background:rgba(255,255,255,.16);border-radius:12px;padding:8px 10px;font-size:12px}
+.hero-stats b{display:block;font-size:15px;font-weight:700}
+
+.wallets{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.wcard{
+  background:var(--card);border:1.5px solid var(--line);border-radius:14px;padding:10px 11px;
+  cursor:pointer;text-align:left;color:var(--ink);font:inherit;box-shadow:var(--shadow);position:relative;
+}
+.wcard.active{border-color:var(--acc);background:var(--soft);color:var(--soft-ink)}
+.wcard.active .small{color:var(--soft-ink);opacity:.85}
+.wdot{width:10px;height:10px;border-radius:50%;display:inline-block;flex-shrink:0}
+.wname{font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wamt{font-size:15px;font-weight:800;margin-top:4px}
+
+.btn{
+  display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:13px 16px;
+  border-radius:14px;border:0;background:var(--acc);color:#fff;font:inherit;font-weight:700;
+  cursor:pointer;margin-top:8px;
+}
+.btn.alt{background:var(--soft);color:var(--soft-ink)}
+.btn.ghost{background:transparent;border:1px solid var(--line);color:var(--ink)}
+.btn.danger{background:var(--danger-soft);color:var(--danger)}
+.btn.sm{padding:9px 12px;font-size:13px;border-radius:11px;margin-top:0;width:auto}
+@media(prefers-color-scheme:dark){.btn{color:#042f2e}.btn.alt{color:var(--soft-ink)}.btn.ghost{color:var(--ink)}.btn.danger{color:var(--danger)}}
+.link{background:none;border:0;color:var(--acc);font:inherit;font-size:14px;font-weight:600;cursor:pointer;padding:4px 0}
+
+.quick-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.pill-btn{
+  display:flex;align-items:center;justify-content:center;gap:6px;padding:10px 8px;
+  border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);
+  font:inherit;font-size:12px;font-weight:700;cursor:pointer;box-shadow:var(--shadow);
+}
+.filter-pill{
+  display:inline-flex;align-items:center;gap:6px;background:var(--soft);color:var(--soft-ink);
+  padding:5px 10px;border-radius:99px;font-size:12px;font-weight:700;margin-bottom:6px;
+}
+.filter-pill button{background:none;border:0;color:inherit;font-weight:800;cursor:pointer;font-size:13px}
+
+.tx{display:flex;align-items:center;gap:11px;padding:11px 12px;margin-bottom:8px;background:var(--card);border:1px solid var(--line);border-radius:14px;width:100%;font:inherit;color:inherit;text-align:left;cursor:pointer;box-shadow:var(--shadow)}
+.tx-ico{width:40px;height:40px;border-radius:12px;background:var(--bg);display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0}
+.tx-mid{flex:1;min-width:0}
+.tx-title{font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tx-meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;align-items:center}
+.tag{font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;background:var(--bg);color:var(--mute);white-space:nowrap}
+.tag.src{background:var(--soft);color:var(--soft-ink)}
+.tx-amt{font-weight:800;font-size:14px;white-space:nowrap;color:var(--ink)}
+
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.method{text-align:center!important;padding:18px 12px!important;margin:0!important}
+.method span{font-size:30px;display:block;margin-bottom:6px}
+.method b{display:block;font-size:14px;margin-bottom:2px}
+.method small{color:var(--mute);font-size:11px;display:block}
+
+label{display:block;font-size:12px;font-weight:700;color:var(--mute);margin:10px 0 4px}
+input,textarea,select{
+  width:100%;padding:11px 12px;border-radius:12px;border:1px solid var(--line);
+  background:var(--bg);color:var(--ink);font:inherit;
+}
+input:focus,textarea:focus,select:focus{outline:2px solid var(--acc);outline-offset:1px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.chip{
+  padding:7px 11px;border-radius:99px;border:1px solid var(--line);background:var(--card);
+  color:var(--ink);font:inherit;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:5px;
+}
+.chip.on{background:var(--acc);border-color:var(--acc);color:#fff}
+@media(prefers-color-scheme:dark){.chip.on{color:#042f2e}}
+
+.preview-box{
+  border:2px dashed var(--line);border-radius:16px;padding:14px;text-align:center;
+  background:var(--card);margin-bottom:10px;min-height:132px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:6px;
+}
+.preview-box img{max-width:100%;max-height:190px;border-radius:10px;object-fit:contain}
+.mock-slip{
+  width:100%;border-radius:14px;padding:12px;text-align:left;color:#fff;margin-bottom:8px;cursor:pointer;border:2px solid transparent;
+}
+.mock-slip.mae{background:linear-gradient(135deg,#ca8a04,#a16207)}
+.mock-slip.tng{background:linear-gradient(135deg,#1d4ed8,#1e3a8a)}
+.mock-slip .slip-top{display:flex;justify-content:space-between;font-size:11px;opacity:.9;margin-bottom:4px}
+.mock-slip b{font-size:18px;display:block}
+
+.spinner{
+  width:42px;height:42px;border-radius:50%;border:4px solid var(--line);border-top-color:var(--acc);
+  animation:spin .8s linear infinite;margin:24px auto 12px;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+.bar{height:8px;background:var(--line);border-radius:99px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;border-radius:99px;background:var(--acc)}
+.stack{display:flex;height:14px;border-radius:99px;overflow:hidden;background:var(--line);margin:10px 0 12px}
+.stack i{display:block;height:100%}
+.seg{display:flex;gap:6px;margin-bottom:8px}
+.seg button{flex:1;padding:7px;border-radius:10px;border:0;background:var(--bg);color:var(--mute);font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+.seg button.on{background:var(--acc);color:#fff}
+@media(prefers-color-scheme:dark){.seg button.on{color:#042f2e}}
+svg.chart{width:100%;height:auto;display:block;overflow:visible}
+svg.chart text{font-size:10px;fill:var(--mute);font-family:inherit}
+.tip{font-size:13px;font-weight:700;color:var(--acc);min-height:20px;margin-bottom:4px}
+
+.chat-wrap{display:flex;flex-direction:column;gap:8px;margin:10px 0 12px}
+.bubble{max-width:88%;padding:10px 12px;border-radius:16px;font-size:13.5px;line-height:1.45;white-space:pre-line}
+.bubble.user{align-self:flex-end;background:var(--acc);color:#fff;border-bottom-right-radius:4px}
+@media(prefers-color-scheme:dark){.bubble.user{color:#042f2e}}
+.bubble.ai{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:4px;box-shadow:var(--shadow)}
+.proposal{
+  background:var(--card);border:1.5px solid var(--acc);border-radius:14px;padding:11px;margin-top:8px;
+  font-size:13px;
+}
+.proposal-head{font-size:11px;font-weight:800;text-transform:uppercase;color:var(--acc);letter-spacing:.05em;margin-bottom:6px}
+.chat-form{display:flex;gap:8px;align-items:center;margin-top:6px}
+.chat-form input{flex:1;background:var(--card)}
+.chat-form button{width:auto;margin:0;padding:11px 14px}
+
+.code{
+  font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
+  background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 10px;
+  overflow-x:auto;color:var(--ink);margin-top:6px;white-space:pre-wrap;word-break:break-all;
+}
+.status-ok{color:var(--acc);font-weight:700;font-size:12px}
+.status-warn{color:var(--warn);font-weight:700;font-size:12px}
+details summary{cursor:pointer;font-weight:700;font-size:13.5px;list-style:none;display:flex;justify-content:space-between;align-items:center}
+details summary::-webkit-details-marker{display:none}
+details[open] summary{margin-bottom:8px}
+
+.toast{
+  position:absolute;left:50%;bottom:86px;transform:translateX(-50%);z-index:20;
+  background:#0f172a;color:#f8fafc;padding:10px 16px;border-radius:99px;font-size:12.5px;
+  font-weight:700;white-space:nowrap;box-shadow:0 8px 24px rgba(0,0,0,.3);max-width:92%;overflow:hidden;text-overflow:ellipsis;
+}
+.lock-screen{
+  position:absolute;inset:0;z-index:30;background:linear-gradient(160deg,#0f172a,#134e4a);
+  color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:28px;text-align:center;
+}
+.lock-icon{
+  width:84px;height:84px;border-radius:26px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22);
+  display:flex;align-items:center;justify-content:center;font-size:40px;margin-bottom:18px;
+}
+.lock-screen h2{color:#fff;text-transform:none;font-size:22px;margin:0 0 6px;letter-spacing:-.02em}
+.lock-screen p{font-size:13px;opacity:.82;max-width:260px;margin-bottom:24px}
+.toggle{
+  position:relative;width:44px;height:25px;border-radius:99px;background:var(--line);border:0;cursor:pointer;flex-shrink:0;transition:background .15s;
+}
+.toggle.on{background:var(--acc)}
+.toggle i{position:absolute;top:3px;left:3px;width:19px;height:19px;border-radius:50%;background:#fff;transition:transform .15s}
+.toggle.on i{transform:translateX(19px)}
+.notice{background:var(--soft);color:var(--soft-ink);border-radius:12px;padding:10px 12px;font-size:12.5px;margin-bottom:10px}
+.warn-box{background:var(--warn-soft);color:var(--warn);border-radius:12px;padding:10px 12px;font-size:12.5px;margin-bottom:10px;font-weight:600}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="phone">
+  <main id="view" aria-live="polite"></main>
+  <nav id="nav" aria-label="Primary"></nav>
+  <div id="overlay"></div>
+</div>
+
+<script>
+const TODAY = "2026-12-24";
+const MONTH_LABEL = "Dec 2026";
+const DAYS_IN_MONTH = 31;
+const DAY_OF_MONTH = 24;
+
+const WALLETS = [
+  { id:"mae", name:"MAE Wallet", short:"MAE", color:"#ca8a04", icon:"🟡" },
+  { id:"tng", name:"TNG eWallet", short:"TNG", color:"#2563eb", icon:"🔵" },
+  { id:"rakyat", name:"Bank Rakyat", short:"B.Rakyat", color:"#ea580c", icon:"🟠" },
+  { id:"islam", name:"Bank Islam", short:"B.Islam", color:"#be123c", icon:"🔴" },
+  { id:"cash", name:"Cash", short:"Cash", color:"#64748b", icon:"💵" }
+];
+
+const CATEGORIES = [
+  { id:"food", name:"Food & Drinks", icon:"🍜", color:"#ea580c" },
+  { id:"groceries", name:"Groceries", icon:"🛒", color:"#16a34a" },
+  { id:"transport", name:"Transport & Petrol", icon:"⛽", color:"#0284c7" },
+  { id:"bills", name:"Bills & Utilities", icon:"💡", color:"#7c3aed" },
+  { id:"shopping", name:"Shopping", icon:"🛍️", color:"#db2777" },
+  { id:"health", name:"Health & Care", icon:"🩺", color:"#dc2626" },
+  { id:"entertainment", name:"Entertainment & Subs", icon:"🎬", color:"#4f46e5" },
+  { id:"transfers", name:"Transfers & Family", icon:"💸", color:"#0d9488" },
+  { id:"other", name:"Other", icon:"📦", color:"#64748b" }
+];
+
+const SAMPLE_SLIPS = [
+  {
+    id:"mae_mixue",
+    cls:"mae",
+    label:"MAE DuitNow QR Receipt",
+    sub:"Sample • Mixue Bangsar South",
+    amountSen:1490,
+    merchant:"Mixue Bangsar South",
+    wallet:"mae",
+    category:"food",
+    date:TODAY,
+    time:"11:42",
+    note:"AI extracted from MAE DuitNow QR screenshot"
+  },
+  {
+    id:"tng_jaya",
+    cls:"tng",
+    label:"TNG eWallet Payment",
+    sub:"Sample • Jaya Grocer",
+    amountSen:8640,
+    merchant:"Jaya Grocer",
+    wallet:"tng",
+    category:"groceries",
+    date:TODAY,
+    time:"10:15",
+    note:"AI extracted from TNG eWallet screenshot"
+  }
+];
+
+const PAST_MONTHS = [
+  { label:"Nov 2026", sen:228450 },
+  { label:"Oct 2026", sen:261200 },
+  { label:"Sep 2026", sen:194780 }
+];
+
+const state = {
+  screen: "home",
+  budgetSen: 250000,
+  walletFilter: null,
+  catFilter: null,
+  range: 7,
+  selectedDay: null,
+  selectedTxId: null,
+  draft: null,
+  uploadUrl: null,
+  lastApplePayAt: 0,
+  applePayResult: null,
+  webhookToken: "dl_wt_9f3a8c21e7b04d65",
+  mcpConfirmWrite: true,
+  locked: false,
+  txSeq: 100,
+  transactions: [
+    { id:1, date:"2026-12-24", time:"08:25", amountSen:1450, merchant:"Nasi Lemak Village Park", wallet:"mae", category:"food", source:"DuitNow AI", note:"Breakfast tapau", audit:"aud_01H9X2" },
+    { id:2, date:"2026-12-24", time:"09:10", amountSen:5000, merchant:"Petronas Jalan Ampang", wallet:"rakyat", category:"transport", source:"Apple Pay", note:"RON95 full tank", audit:"aud_01H9X8" },
+    { id:3, date:"2026-12-23", time:"19:40", amountSen:6480, merchant:"99 Speedmart", wallet:"islam", category:"groceries", source:"Apple Pay", note:"Milk, eggs, bread & detergent", audit:"aud_01H9P4" },
+    { id:4, date:"2026-12-23", time:"13:15", amountSen:1290, merchant:"Kopi Saigon", wallet:"mae", category:"food", source:"DuitNow AI", note:"Kopi ais", audit:"aud_01H9M1" },
+    { id:5, date:"2026-12-22", time:"20:05", amountSen:8990, merchant:"Shopee MY", wallet:"tng", category:"shopping", source:"Email Sync", note:"Phone cable & desk mat", audit:"aud_01H9K7" },
+    { id:6, date:"2026-12-22", time:"08:50", amountSen:1840, merchant:"PLUS RFID Toll", wallet:"tng", category:"transport", source:"Email Sync", note:"Morning commute", audit:"aud_01H9J2" },
+    { id:7, date:"2026-12-20", time:"10:00", amountSen:9800, merchant:"CelcomDigi Postpaid", wallet:"islam", category:"bills", source:"Email Sync", note:"Monthly mobile bill", audit:"aud_01H9E5" },
+    { id:8, date:"2026-12-19", time:"16:20", amountSen:4500, merchant:"Klinik Mediviron", wallet:"rakyat", category:"health", source:"Apple Pay", note:"Flu medicine", audit:"aud_01H9C9" },
+    { id:9, date:"2026-12-17", time:"21:00", amountSen:5500, merchant:"Netflix Standard", wallet:"tng", category:"entertainment", source:"Email Sync", note:"Monthly subscription", audit:"aud_01H9B3" },
+    { id:10, date:"2026-12-15", time:"12:00", amountSen:30000, merchant:"Transfer to Mak", wallet:"islam", category:"transfers", source:"Manual", note:"Monthly family support", audit:"aud_01H9A1" },
+    { id:11, date:"2026-12-13", time:"18:45", amountSen:3850, merchant:"Watsons Mid Valley", wallet:"mae", category:"health", source:"DuitNow AI", note:"Toiletries refill", audit:"aud_01H8Z4" },
+    { id:12, date:"2026-12-11", time:"12:30", amountSen:1950, merchant:"Mamak Ali Maju", wallet:"mae", category:"food", source:"DuitNow AI", note:"Lunch with team", audit:"aud_01H8Y2" }
+  ],
+  chat: [
+    {
+      role:"ai",
+      text:"Hi! I'm connected to your live Dec 2026 spending ledger (mocked locally). Ask me about your categories, wallets, budget pace — or ask me to log an expense."
+    }
+  ]
+};
+
+const view = document.getElementById("view");
+const nav = document.getElementById("nav");
+const overlay = document.getElementById("overlay");
+
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c]));
+const rm = sen => {
+  const n = Math.abs(Math.round(sen)) / 100;
+  return (sen < 0 ? "−" : "") + "RM " + n.toLocaleString("en-MY", { minimumFractionDigits:2, maximumFractionDigits:2 });
+};
+const toSen = val => {
+  const num = parseFloat(String(val).replace(/[^0-9.]/g, ""));
+  return Number.isFinite(num) && num >= 0 ? Math.round(num * 100) : 0;
+};
+const walletOf = id => WALLETS.find(w => w.id === id) || WALLETS[4];
+const catOf = id => CATEGORIES.find(c => c.id === id) || CATEGORIES[8];
+const totalSen = (list = state.transactions) => list.reduce((a, t) => a + t.amountSen, 0);
+const byWallet = () => {
+  const m = Object.fromEntries(WALLETS.map(w => [w.id, 0]));
+  for (const t of state.transactions) m[t.wallet] = (m[t.wallet] || 0) + t.amountSen;
+  return m;
+};
+const byCategory = () => {
+  const m = Object.fromEntries(CATEGORIES.map(c => [c.id, 0]));
+  for (const t of state.transactions) m[t.category] = (m[t.category] || 0) + t.amountSen;
+  return m;
+};
+const dateLabel = d => {
+  if (d === TODAY) return "Today • 24 Dec";
+  if (d === "2026-12-23") return "Yesterday • 23 Dec";
+  const dt = new Date(d + "T12:00:00");
+  return dt.toLocaleDateString("en-MY", { weekday:"short", day:"numeric", month:"short" });
+};
+const maskedToken = t => t.slice(0, 9) + "••••••••" + t.slice(-4);
+const randHex = n => Array.from({ length:n }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+
+let toastTimer;
+function toast(msg) {
+  const prev = document.querySelector(".toast");
+  if (prev) prev.remove();
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  document.getElementById("phone").appendChild(el);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.remove(), 2600);
+}
+
+function addTransaction(tx) {
+  state.txSeq += 1;
+  const item = {
+    id: state.txSeq,
+    date: tx.date || TODAY,
+    time: tx.time || new Date().toTimeString().slice(0, 5),
+    amountSen: tx.amountSen,
+    merchant: tx.merchant.trim() || "Spending",
+    wallet: tx.wallet || "mae",
+    category: tx.category || "other",
+    source: tx.source || "Manual",
+    note: tx.note || "",
+    audit: "aud_" + randHex(6).toUpperCase()
+  };
+  state.transactions.unshift(item);
+  state.transactions.sort((a, b) => (b.date + " " + b.time).localeCompare(a.date + " " + a.time));
+  return item;
+}
+
+function parseNaturalText(raw) {
+  const text = raw.trim();
+  const amtMatch = text.match(/(?:rm\s*|myr\s*)?(\d+(?:\.\d{1,2})?)/i);
+  const amountSen = amtMatch ? Math.round(parseFloat(amtMatch[1]) * 100) : 1500;
+  const low = text.toLowerCase();
+
+  let wallet = "mae";
+  if (/\b(tng|touch|go|rfid|ewallet)\b/.test(low)) wallet = "tng";
+  else if (/\b(rakyat|bank rakyat|br)\b/.test(low)) wallet = "rakyat";
+  else if (/\b(islam|bank islam|bimb)\b/.test(low)) wallet = "islam";
+  else if (/\b(cash|tunai)\b/.test(low)) wallet = "cash";
+  else if (/\b(mae|maybank)\b/.test(low)) wallet = "mae";
+
+  let category = "other";
+  if (/(nasi|kopi|coffee|zus|mixue|makan|lunch|dinner|breakfast|teh|mamak|roti|food|drink|tapau|bungkus)/.test(low)) category = "food";
+  else if (/(petron|petronas|shell|caltex|minyak|fuel|petrol|toll|tol|rfid|grab|lrt|mrt|parking)/.test(low)) category = "transport";
+  else if (/(speedmart|jaya|lotus|mydin|grocery|groceries|barang|dapur|giant)/.test(low)) category = "groceries";
+  else if (/(celcom|digi|maxis|unifi|tnb|syabas|bill|bil|electric|water|postpaid|wifi)/.test(low)) category = "bills";
+  else if (/(shopee|lazada|uniqlo|mall|beli baju|shopping|padini)/.test(low)) category = "shopping";
+  else if (/(klinik|clinic|pharmacy|farmasi|watsons|guardian|doctor|ubat)/.test(low)) category = "health";
+  else if (/(netflix|spotify|cinema|wayang|game|sub|youtube)/.test(low)) category = "entertainment";
+  else if (/(mak|ayah|mom|dad|family|transfer|duit raya|parents)/.test(low)) category = "transfers";
+
+  let merchant = text
+    .replace(/(?:rm|myr)\s*\d+(?:\.\d{1,2})?/gi, "")
+    .replace(/\b(pakai|guna|using|via|with|from|bank rakyat|bank islam|mae|tng|ewallet|cash|tunai|rm|log|spent|bayar|beli|isi|topup|at|di)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!merchant) merchant = catOf(category).name;
+  else merchant = merchant.charAt(0).toUpperCase() + merchant.slice(1);
+
+  return { amountSen, merchant, wallet, category, date:TODAY, time:new Date().toTimeString().slice(0, 5), note:`AI parsed: "${text}"`, source:"Text AI" };
+}
+
+function walletChips(selected, attr = "data-wallet-pick") {
+  return `<div class="chips">${WALLETS.map(w => `
+    <button type="button" class="chip ${selected === w.id ? "on" : ""}" ${attr}="${w.id}">
+      <span class="wdot" style="background:${w.color}"></span>${esc(w.short)}
+    </button>`).join("")}</div>`;
+}
+
+function categoryOptions(selected) {
+  return CATEGORIES.map(c => `<option value="${c.id}" ${selected === c.id ? "selected" : ""}>${c.icon} ${esc(c.name)}</option>`).join("");
+}
+
+function txRow(t) {
+  const w = walletOf(t.wallet), c = catOf(t.category);
+  return `<button class="tx" data-tx="${t.id}">
+    <div class="tx-ico">${c.icon}</div>
+    <div class="tx-mid">
+      <div class="tx-title">${esc(t.merchant)}</div>
+      <div class="tx-meta">
+        <span class="tag"><i class="wdot" style="background:${w.color};width:7px;height:7px;margin-right:3px;vertical-align:middle"></i>${esc(w.short)}</span>
+        <span class="tag src">${esc(t.source)}</span>
+        <span class="small">${esc(t.time)}</span>
+      </div>
+    </div>
+    <div class="tx-amt num">−${rm(t.amountSen).replace("RM ", "RM\u00a0")}</div>
+  </button>`;
+}
+
+function dailySeries(n) {
+  const out = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date(TODAY + "T12:00:00");
+    d.setDate(d.getDate() - i);
+    const iso = d.toISOString().slice(0, 10);
+    const label = d.getDate() + "";
+    const nice = d.toLocaleDateString("en-MY", { weekday:"short", day:"numeric", month:"short" });
+    const sen = state.transactions.filter(t => t.date === iso).reduce((s, t) => s + t.amountSen, 0);
+    out.push({ iso, label, nice, sen });
+  }
+  return out;
+}
+
+function barChart() {
+  const pts = dailySeries(state.range);
+  const max = Math.max(10000, ...pts.map(p => p.sen));
+  const W = 326, H = 132, padB = 22, padT = 8;
+  const bw = (W / pts.length) - 4;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Daily spending bar chart">` +
+    pts.map((p, i) => {
+      const h = Math.max(p.sen ? 6 : 2, (p.sen / max) * (H - padB - padT));
+      const x = i * (W / pts.length) + 2;
+      const y = H - padB - h;
+      const active = state.selectedDay === p.iso;
+      const fill = active ? "#0284c7" : (p.sen ? "var(--acc)" : "var(--line)");
+      return `<g data-day="${p.iso}" data-day-label="${esc(p.nice)}" data-day-sen="${p.sen}" style="cursor:pointer">
+        <rect x="${x}" y="${y}" width="${bw}" height="${h}" rx="4" fill="${fill}"></rect>
+        <text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${p.label}</text>
+      </g>`;
+    }).join("") +
+    `</svg>`;
+}
+
+const backBtn = (to, label = "Back") => `<button class="link" data-go="${to}">‹ ${label}</button>`;
+
+const screens = {
+  home() {
+    const spent = totalSen();
+    const left = state.budgetSen - spent;
+    const pct = state.budgetSen > 0 ? Math.round((spent / state.budgetSen) * 100) : 0;
+    const daysLeft = Math.max(1, DAYS_IN_MONTH - DAY_OF_MONTH + 1);
+    const safePerDay = left > 0 ? Math.round(left / daysLeft) : 0;
+    const heroCls = pct > 100 ? "danger" : pct >= 80 ? "warn" : "";
+    const ringOff = 465 * (1 - Math.min(1, spent / Math.max(1, state.budgetSen)));
+    const wTotals = byWallet();
+
+    const filtered = state.walletFilter
+      ? state.transactions.filter(t => t.wallet === state.walletFilter)
+      : state.transactions;
+
+    const groups = [];
+    for (const t of filtered) {
+      let g = groups.find(x => x.date === t.date);
+      if (!g) { g = { date:t.date, items:[] }; groups.push(g); }
+      g.items.push(t);
+    }
+
+    return `
+      <div class="header">
+        <div>
+          <div class="small" style="font-weight:700;letter-spacing:.04em;text-transform:uppercase">DuitLog • Spending</div>
+          <h1>${MONTH_LABEL}</h1>
+        </div>
+        <button class="icon-btn" data-act="lock" title="Preview Face ID lock screen" aria-label="Lock app">🔒</button>
+      </div>
+
+      <div class="hero ${heroCls}">
+        <div class="ring">
+          <svg viewBox="0 0 176 176" aria-hidden="true">
+            <circle cx="88" cy="88" r="74" stroke="rgba(255,255,255,.22)"/>
+            <circle class="v" cx="88" cy="88" r="74" style="stroke-dashoffset:465" data-off="${ringOff}"/>
+          </svg>
+          <div class="ring-in">
+            <small>Total Spent</small>
+            <b class="num">${rm(spent)}</b>
+            <span class="num">${pct}% of ${rm(state.budgetSen).replace(".00","")}</span>
+          </div>
+        </div>
+        <div class="hero-stats">
+          <div>
+            <b class="num">${left >= 0 ? rm(left) : rm(Math.abs(left))}</b>
+            ${left >= 0 ? "Left this month" : "Over budget"}
+          </div>
+          <div>
+            <b class="num">${left >= 0 ? rm(safePerDay) : "RM 0.00"}</b>
+            Safe/day (${daysLeft}d left)
+          </div>
+        </div>
+      </div>
+
+      <div class="row" style="margin:6px 2px 6px">
+        <h2 style="margin:0">Wallets (Tap to filter)</h2>
+        <span class="small">4 primary</span>
+      </div>
+      <div class="wallets">
+        ${WALLETS.slice(0, 4).map(w => `
+          <button class="wcard ${state.walletFilter === w.id ? "active" : ""}" data-filter-wallet="${w.id}">
+            <div class="row-start" style="gap:6px">
+              <span class="wdot" style="background:${w.color}"></span>
+              <span class="wname">${esc(w.name)}</span>
+            </div>
+            <div class="wamt num">${rm(wTotals[w.id] || 0)}</div>
+          </button>`).join("")}
+      </div>
+
+      <button class="btn" data-go="add">+ Log Spending</button>
+      <div class="quick-row">
+        <button class="pill-btn" data-go="receipt">📸 Screenshot AI</button>
+        <button class="pill-btn" data-go="applepay">⚡ Test Apple Pay</button>
+      </div>
+
+      <div class="row" style="margin:18px 4px 8px">
+        <h2 style="margin:0">Recent Spending</h2>
+        <span class="small">${filtered.length} tx</span>
+      </div>
+      ${state.walletFilter ? `<div class="filter-pill">${esc(walletOf(state.walletFilter).name)} <button data-act="clear-wallet" aria-label="Clear filter">×</button></div>` : ""}
+      ${groups.length
+        ? groups.map(g => `<div class="small" style="font-weight:700;margin:8px 4px 6px">${esc(dateLabel(g.date))}</div>` + g.items.map(txRow).join("")).join("")
+        : `<div class="card sub" style="text-align:center">No spending logged for this wallet yet.</div>`}
+    `;
+  },
+
+  add() {
+    return `${backBtn("home", "Home")}
+      <h1 style="margin:8px 0 4px">Log Spending</h1>
+      <p class="sub" style="margin-bottom:14px">Pick how you want to record this expense.</p>
+      <div class="grid2">
+        <button class="card method" data-go="receipt">
+          <span>📸</span><b>Screenshot AI</b><small>DuitNow QR / receipt</small>
+        </button>
+        <button class="card method" data-go="text">
+          <span>💬</span><b>Text / Voice AI</b><small>Type naturally in BM/EN</small>
+        </button>
+        <button class="card method" data-go="applepay">
+          <span>⚡</span><b>Apple Pay Tap</b><small>Simulate iOS Shortcut</small>
+        </button>
+        <button class="card method" data-go="manual">
+          <span>✏️</span><b>Manual Entry</b><small>Direct quick form</small>
+        </button>
+      </div>
+      <div class="notice" style="margin-top:14px">
+        <b>Tip:</b> In the real app on iPhone, Apple Pay fires silently via Shortcuts and DuitNow screenshots go straight from your <b>Share Sheet</b> — no need to even open the app.
+      </div>
+    `;
+  },
+
+  receipt() {
+    const preview = state.uploadUrl
+      ? `<img src="${esc(state.uploadUrl)}" alt="Uploaded receipt preview"><div class="small">Local preview ready (never leaves browser in mockup)</div>`
+      : `<div style="font-size:36px">🧾</div><div class="small">Upload a receipt/DuitNow slip or pick a sample below</div>`;
+    return `${backBtn("add", "Back")}
+      <h1 style="margin:8px 0 4px">Screenshot / Receipt AI</h1>
+      <p class="sub" style="margin-bottom:12px">Gemini Vision extracts RM amount, merchant, wallet & category automatically.</p>
+      <div class="preview-box">${preview}</div>
+      <label class="btn alt" for="slip-file" style="margin-top:0">Choose image from device</label>
+      <input id="slip-file" type="file" accept="image/*" style="display:none">
+      ${state.uploadUrl ? `<button class="btn" data-act="extract-upload">Extract from Uploaded Image</button>` : ""}
+
+      <h2>Or try a sample Malaysian slip</h2>
+      ${SAMPLE_SLIPS.map(s => `
+        <button class="mock-slip ${s.cls}" data-slip="${s.id}">
+          <div class="slip-top"><span>${esc(s.label)}</span><span>Tap to scan ›</span></div>
+          <b class="num">${rm(s.amountSen)}</b>
+          <div class="small" style="color:#fff;opacity:.92">${esc(s.merchant)} • ${esc(s.time)}</div>
+        </button>`).join("")}
+    `;
+  },
+
+  text() {
+    return `${backBtn("add", "Back")}
+      <h1 style="margin:8px 0 4px">Quick Text / Voice AI</h1>
+      <p class="sub" style="margin-bottom:10px">Type or dictate in English or Bahasa Melayu.</p>
+      <div class="card">
+        <label for="ai-text" style="margin-top:0">What did you spend on?</label>
+        <textarea id="ai-text" rows="3" placeholder="e.g. beli nasi campur RM 12.50 pakai MAE">beli nasi campur RM 12.50 pakai MAE</textarea>
+        <div class="small" style="margin:10px 0 6px;font-weight:700">Try an example:</div>
+        <div class="chips">
+          <button type="button" class="chip" data-fill="isi minyak Petron RM 50 bank rakyat">Petron RM50 B.Rakyat</button>
+          <button type="button" class="chip" data-fill="topup toll RM 30 tng">Toll RM30 TNG</button>
+          <button type="button" class="chip" data-fill="kopi ais RM 11.90 bank islam">Kopi RM11.90 B.Islam</button>
+        </div>
+      </div>
+      <button class="btn" data-act="parse-text">Parse with AI</button>
+    `;
+  },
+
+  busy() {
+    return `<div style="padding-top:110px;text-align:center">
+      <div class="spinner"></div>
+      <h2 style="text-transform:none;font-size:18px;color:var(--ink);margin:0 0 6px">AI Extracting Details…</h2>
+      <p class="sub">Stripping account numbers & parsing merchant, RM amount and category.</p>
+    </div>`;
+  },
+
+  applepay() {
+    const res = state.applePayResult;
+    return `${backBtn("home", "Home")}
+      <h1 style="margin:8px 0 4px">Apple Pay Shortcut</h1>
+      <p class="sub" style="margin-bottom:12px">Simulates iOS Shortcuts <b>Transaction</b> automation posting silently to your Worker.</p>
+      <div class="card">
+        <div class="row"><b>Simulated Tap</b><span class="tag src">POST /api/webhook/apple-pay</span></div>
+        <div class="code">{
+  "amount": "22.50",
+  "merchant": "FamilyMart KL Sentral",
+  "card_or_pass": "Bank Rakyat Debit",
+  "timestamp": "${TODAY}T12:04:00+08:00"
+}</div>
+        <div class="small" style="margin-top:8px">Protected by write-only token <code>${esc(maskedToken(state.webhookToken))}</code> + HMAC-SHA256 &amp; ±10 min deduplication.</div>
+      </div>
+      <button class="btn" data-act="sim-applepay">⚡ Simulate Tap Now</button>
+      <p class="small" style="text-align:center;margin-top:8px">Tip: Tap twice within 15s to see duplicate detection.</p>
+      ${res ? `<div class="${res.dup ? "warn-box" : "notice"}" style="margin-top:12px">${esc(res.msg)}</div>` : ""}
+    `;
+  },
+
+  manual() {
+    return `${backBtn("add", "Back")}
+      <h1 style="margin:8px 0 6px">Manual Entry</h1>
+      <div class="card">
+        <label for="m-amt" style="margin-top:0">Amount (RM)</label>
+        <input id="m-amt" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00" value="15.00">
+        <label for="m-mer">Merchant / Description</label>
+        <input id="m-mer" placeholder="e.g. Kedai Mamak, Pharmacy">
+        <label>Wallet</label>
+        ${walletChips(state.draft?.wallet || "mae", "data-manual-wallet")}
+        <label for="m-cat">Category</label>
+        <select id="m-cat">${categoryOptions("food")}</select>
+        <div class="grid2" style="margin-top:2px">
+          <div><label for="m-date">Date</label><input id="m-date" type="date" value="${TODAY}"></div>
+          <div><label for="m-time">Time</label><input id="m-time" type="time" value="12:30"></div>
+        </div>
+        <label for="m-note">Note (optional)</label>
+        <input id="m-note" placeholder="Any extra detail">
+      </div>
+      <button class="btn" data-act="save-manual">Save Spending</button>
+    `;
+  },
+
+  confirm() {
+    const d = state.draft || { amountSen:0, merchant:"", wallet:"mae", category:"other", date:TODAY, time:"12:00", note:"", source:"AI" };
+    return `${backBtn("home", "Discard")}
+      <h1 style="margin:8px 0 4px">Review & Confirm</h1>
+      <div class="notice"><b>${esc(d.source)}</b> — Double-check the extracted values before saving to your ledger.</div>
+      <div class="card">
+        <label for="c-amt" style="margin-top:0">Amount (RM)</label>
+        <input id="c-amt" type="number" step="0.01" min="0.01" inputmode="decimal" value="${(d.amountSen / 100).toFixed(2)}">
+        <label for="c-mer">Merchant</label>
+        <input id="c-mer" value="${esc(d.merchant)}">
+        <label>Wallet</label>
+        ${walletChips(d.wallet, "data-draft-wallet")}
+        <label for="c-cat">Category</label>
+        <select id="c-cat">${categoryOptions(d.category)}</select>
+        <div class="grid2">
+          <div><label for="c-date">Date</label><input id="c-date" type="date" value="${esc(d.date)}"></div>
+          <div><label for="c-time">Time</label><input id="c-time" type="time" value="${esc(d.time)}"></div>
+        </div>
+        <label for="c-note">Note (optional)</label>
+        <input id="c-note" value="${esc(d.note)}">
+      </div>
+      <button class="btn" data-act="save-draft">Confirm & Save Spending</button>
+      <button class="btn ghost" data-go="home">Discard</button>
+    `;
+  },
+
+  tx() {
+    const t = state.transactions.find(x => x.id === state.selectedTxId);
+    if (!t) return screens.home();
+    return `${backBtn("home", "Home")}
+      <h1 style="margin:8px 0 4px">Edit Transaction</h1>
+      <div class="card">
+        <label for="e-amt" style="margin-top:0">Amount (RM)</label>
+        <input id="e-amt" type="number" step="0.01" min="0.01" inputmode="decimal" value="${(t.amountSen / 100).toFixed(2)}">
+        <label for="e-mer">Merchant</label>
+        <input id="e-mer" value="${esc(t.merchant)}">
+        <label>Wallet</label>
+        ${walletChips(t.wallet, "data-edit-wallet")}
+        <label for="e-cat">Category</label>
+        <select id="e-cat">${categoryOptions(t.category)}</select>
+        <div class="grid2">
+          <div><label for="e-date">Date</label><input id="e-date" type="date" value="${esc(t.date)}"></div>
+          <div><label for="e-time">Time</label><input id="e-time" type="time" value="${esc(t.time)}"></div>
+        </div>
+        <label for="e-note">Note</label>
+        <input id="e-note" value="${esc(t.note)}" placeholder="Optional note">
+      </div>
+      <div class="card tight">
+        <div class="row"><span class="small">Security & Audit</span><span class="status-ok">🔒 AES-256-GCM</span></div>
+        <div class="small" style="margin-top:4px">Source: <b>${esc(t.source)}</b> • Audit ID: <code>${esc(t.audit)}</code></div>
+      </div>
+      <button class="btn" data-act="update-tx">Save Changes</button>
+      <button class="btn danger" data-act="delete-tx">Delete Transaction</button>
+    `;
+  },
+
+  insights() {
+    const spent = totalSen() || 1;
+    const catTotals = byCategory();
+    const sortedCats = CATEGORIES
+      .map(c => ({ ...c, sen: catTotals[c.id] || 0 }))
+      .filter(c => c.sen > 0)
+      .sort((a, b) => b.sen - a.sen);
+    const wTotals = byWallet();
+    const activeWallets = WALLETS.filter(w => (wTotals[w.id] || 0) > 0);
+    const selDayObj = state.selectedDay ? dailySeries(state.range).find(p => p.iso === state.selectedDay) : null;
+
+    return `
+      <div class="header" style="margin-bottom:8px">
+        <h1>Insights</h1>
+        <span class="tag src">${MONTH_LABEL}</span>
+      </div>
+
+      <div class="card">
+        <div class="row"><b>By Wallet</b><span class="num small">${rm(totalSen())}</span></div>
+        <div class="stack">
+          ${activeWallets.map(w => `<i style="width:${(wTotals[w.id] / spent * 100).toFixed(2)}%;background:${w.color}"></i>`).join("")}
+        </div>
+        ${activeWallets.map(w => {
+          const pct = Math.round((wTotals[w.id] / spent) * 100);
+          return `<div class="row" style="font-size:13px;margin:4px 0">
+            <span class="row-start" style="gap:7px"><i class="wdot" style="background:${w.color}"></i>${esc(w.name)}</span>
+            <span class="num"><b>${rm(wTotals[w.id])}</b> <span class="small">(${pct}%)</span></span>
+          </div>`;
+        }).join("")}
+      </div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:6px">
+          <b>Daily Spending</b>
+          <div class="seg" style="margin:0;width:130px">
+            <button class="${state.range === 7 ? "on" : ""}" data-range="7">7d</button>
+            <button class="${state.range === 14 ? "on" : ""}" data-range="14">14d</button>
+          </div>
+        </div>
+        <div class="tip num">${selDayObj ? `${selDayObj.nice}: ${rm(selDayObj.sen)}` : "Tap a bar to see that day's total"}</div>
+        ${barChart()}
+      </div>
+
+      <h2>Category Breakdown (Tap to expand)</h2>
+      ${sortedCats.map(c => {
+        const pct = Math.round((c.sen / spent) * 100);
+        const isOpen = state.catFilter === c.id;
+        const items = isOpen ? state.transactions.filter(t => t.category === c.id) : [];
+        return `<div class="card tight" style="cursor:pointer" data-cat-toggle="${c.id}">
+          <div class="row">
+            <span class="row-start" style="gap:8px"><span style="font-size:18px">${c.icon}</span><b>${esc(c.name)}</b></span>
+            <span class="num"><b>${rm(c.sen)}</b> <span class="small">${pct}%</span></span>
+          </div>
+          <div class="bar"><i style="width:${pct}%;background:${c.color}"></i></div>
+          ${isOpen ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)">
+            ${items.map(i => `<div class="row small" style="margin:4px 0"><span>${esc(i.merchant)} • ${esc(walletOf(i.wallet).short)}</span><b class="num">${rm(i.amountSen)}</b></div>`).join("")}
+          </div>` : ""}
+        </div>`;
+      }).join("")}
+
+      <h2>Past Months vs Limit</h2>
+      <div class="card tight">
+        ${PAST_MONTHS.map(m => {
+          const pct = Math.round((m.sen / state.budgetSen) * 100);
+          return `<div style="margin:8px 0">
+            <div class="row" style="font-size:13px"><b>${esc(m.label)}</b><span class="num ${pct > 100 ? "status-warn" : "small"}">${rm(m.sen)} (${pct}%)</span></div>
+            <div class="bar"><i style="width:${Math.min(100, pct)}%;background:${pct > 100 ? "var(--danger)" : "var(--acc)"}"></i></div>
+          </div>`;
+        }).join("")}
+      </div>
+    `;
+  },
+
+  ai() {
+    return `
+      <div class="header" style="margin-bottom:4px">
+        <h1>AI Assistant</h1>
+        <span class="tag src">MCP Safe Mode</span>
+      </div>
+      <p class="small" style="margin-bottom:8px">Answers come live from your current mockup data. Writes always ask for confirmation first.</p>
+
+      <div class="chips" style="margin-bottom:6px">
+        <button class="chip" data-prompt="How much on Food & Drinks this month?">Food spend?</button>
+        <button class="chip" data-prompt="Which wallet do I spend most from?">Top wallet?</button>
+        <button class="chip" data-prompt="Am I on track for my budget?">Budget pace?</button>
+        <button class="chip" data-prompt="Log RM 16.50 kopi at Zus using MAE">+ Log Zus RM16.50</button>
+      </div>
+
+      <div class="chat-wrap">
+        ${state.chat.map((m, idx) => `
+          <div class="bubble ${m.role}">
+            ${esc(m.text)}
+            ${m.proposal ? renderProposal(m.proposal, idx) : ""}
+          </div>`).join("")}
+      </div>
+
+      <form class="chat-form" id="chat-form">
+        <input id="chat-input" placeholder="Ask about spending or log an expense…" autocomplete="off">
+        <button class="btn" type="submit">Send</button>
+      </form>
+    `;
+  },
+
+  setup() {
+    return `
+      <h1 style="margin-bottom:12px">Setup & Security</h1>
+
+      <div class="card">
+        <label for="b-limit" style="margin-top:0">Monthly Spending Limit (RM)</label>
+        <div class="row">
+          <input id="b-limit" type="number" step="50" min="100" value="${(state.budgetSen / 100).toFixed(0)}">
+          <button class="btn sm" data-act="save-budget">Save</button>
+        </div>
+        <div class="small" style="margin-top:6px">Applies immediately to Home ring, safe/day pace, and Insights.</div>
+      </div>
+
+      <h2>Active Wallets (Spending v1)</h2>
+      <div class="card tight">
+        <div class="chips" style="margin-bottom:6px">
+          ${WALLETS.slice(0, 4).map(w => `<span class="chip"><span class="wdot" style="background:${w.color}"></span>${esc(w.name)}</span>`).join("")}
+        </div>
+        <div class="small">Focused on spending for v1 — income, balances & savings goals can be added later once you've used it comfortably.</div>
+      </div>
+
+      <h2>iPhone Shortcuts & Sync</h2>
+      <div class="card tight">
+        <details open>
+          <summary><span>⚡ 1. Apple Pay Transaction Trigger</span><span class="small">Silent</span></summary>
+          <div class="small">Shortcuts → Automation → Transaction → Any Card → Run Immediately → POST JSON to <code>/api/webhook/apple-pay</code>.</div>
+        </details>
+      </div>
+      <div class="card tight">
+        <details>
+          <summary><span>📸 2. DuitNow Screenshot Share Sheet</span><span class="small">1-tap</span></summary>
+          <div class="small">After paying in MAE / TNG / Bank Rakyat / Bank Islam, tap Share on the receipt screenshot → "Log to DuitLog".</div>
+        </details>
+      </div>
+      <div class="card tight">
+        <details>
+          <summary><span>📧 3. Gmail Bank Alert Script</span><span class="small">RM0</span></summary>
+          <div class="small">Free Google Apps Script checks a <code>BankAlerts</code> label and forwards alert metadata (account digits stripped) for online/subscription spend.</div>
+        </details>
+      </div>
+      <div class="card tight">
+        <div class="row"><b>Write-Only Webhook Token</b><button class="link" data-act="rotate-token">Rotate</button></div>
+        <div class="code">${esc(maskedToken(state.webhookToken))}</div>
+        <div class="small" style="margin-top:4px">Can only <b>INSERT</b> new transactions — cannot read balances, view history, or delete records.</div>
+      </div>
+
+      <h2>Security & Privacy</h2>
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <div><b>Passkey / Face ID Auth</b><div class="small">Single-owner lock enabled</div></div>
+          <button class="btn alt sm" data-act="lock">Preview Lock</button>
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <div><b>D1 Field Encryption</b><div class="small">merchant, notes & payload</div></div>
+          <span class="status-ok">AES-256-GCM</span>
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <div><b>AI Confirm Before Write</b><div class="small">Preview card before saving</div></div>
+          <button class="toggle ${state.mcpConfirmWrite ? "on" : ""}" data-act="toggle-mcp" aria-label="Toggle AI write confirmation"><i></i></button>
+        </div>
+        <button class="btn ghost" data-act="export-csv">⬇ Export Current Data as CSV</button>
+      </div>
+
+      <div class="small" style="text-align:center;margin:10px 0 6px">
+        Target stack: <b>*.workers.dev</b> PWA • Cloudflare Workers + D1 • RM0/month
+      </div>
+    `;
+  }
+};
+
+function renderProposal(p, idx) {
+  const w = walletOf(p.wallet), c = catOf(p.category);
+  if (p.status === "saved") return `<div class="proposal"><div class="proposal-head">✓ Saved to Ledger</div><span class="num">${rm(p.amountSen)}</span> • ${esc(p.merchant)} (${esc(w.short)})</div>`;
+  if (p.status === "cancelled") return `<div class="proposal" style="opacity:.65"><div class="proposal-head">Cancelled</div>Not saved to ledger.</div>`;
+  return `<div class="proposal">
+    <div class="proposal-head">Proposed AI Action (Confirm Write)</div>
+    <div><b>${esc(p.merchant)}</b> — <b class="num">${rm(p.amountSen)}</b></div>
+    <div class="small">${c.icon} ${esc(c.name)} • ${esc(w.name)} • ${esc(p.date)}</div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn sm" style="flex:1" data-confirm-prop="${idx}">Confirm & Save</button>
+      <button class="btn ghost sm" style="flex:1" data-cancel-prop="${idx}">Cancel</button>
+    </div>
+  </div>`;
+}
+
+function handleAiPrompt(raw) {
+  const q = raw.trim();
+  if (!q) return;
+  state.chat.push({ role:"user", text:q });
+  const low = q.toLowerCase();
+
+  if (/\b(log|add|spent|bayar|beli|record)\b/.test(low) && /\d/.test(low)) {
+    const parsed = parseNaturalText(q);
+    parsed.source = "AI Chat";
+    if (state.mcpConfirmWrite) {
+      state.chat.push({
+        role:"ai",
+        text:"I parsed this expense. Please confirm before I write it to your ledger:",
+        proposal:{ ...parsed, status:"pending" }
+      });
+    } else {
+      addTransaction(parsed);
+      state.chat.push({ role:"ai", text:`Saved ${rm(parsed.amountSen)} at ${parsed.merchant} (${walletOf(parsed.wallet).short}).` });
+      toast("AI saved expense");
+    }
+  } else if (/(food|drink|makan|kopi)/.test(low)) {
+    const items = state.transactions.filter(t => t.category === "food");
+    const sen = totalSen(items);
+    const pct = totalSen() ? Math.round((sen / totalSen()) * 100) : 0;
+    const top = items.slice(0, 3).map(i => `• ${i.merchant}: ${rm(i.amountSen)} (${walletOf(i.wallet).short})`).join("\n");
+    state.chat.push({ role:"ai", text:`You've spent ${rm(sen)} on Food & Drinks this month (${pct}% of total across ${items.length} tx).\n\nRecent:\n${top || "None yet."}` });
+  } else if (/(wallet|card|bank|mae|tng|rakyat|islam|most)/.test(low)) {
+    const wt = byWallet();
+    const ranked = WALLETS.slice(0, 4).map(w => ({ ...w, sen: wt[w.id] || 0 })).sort((a, b) => b.sen - a.sen);
+    const lines = ranked.map((w, i) => `${i + 1}. ${w.name}: ${rm(w.sen)}`).join("\n");
+    state.chat.push({ role:"ai", text:`Your highest spending wallet is ${ranked[0].name} (${rm(ranked[0].sen)}).\n\nBreakdown:\n${lines}` });
+  } else if (/(budget|track|pace|limit|left|over)/.test(low)) {
+    const spent = totalSen();
+    const left = state.budgetSen - spent;
+    const expectedPct = Math.round((DAY_OF_MONTH / DAYS_IN_MONTH) * 100);
+    const actualPct = Math.round((spent / Math.max(1, state.budgetSen)) * 100);
+    const status = actualPct <= expectedPct ? "ahead of pace (looking good!)" : "spending faster than time elapsed.";
+    const daysLeft = Math.max(1, DAYS_IN_MONTH - DAY_OF_MONTH + 1);
+    state.chat.push({
+      role:"ai",
+      text:`You've used ${rm(spent)} of ${rm(state.budgetSen)} (${actualPct}% used vs ${expectedPct}% of Dec elapsed) — ${status}\n\n${left >= 0 ? `Remaining: ${rm(left)} (~${rm(Math.round(left / daysLeft))}/day for ${daysLeft} days).` : `Over budget by ${rm(Math.abs(left))}.`}`
+    });
+  } else {
+    const spent = totalSen();
+    const ct = byCategory();
+    const topCat = CATEGORIES.map(c => ({ ...c, sen: ct[c.id] || 0 })).sort((a, b) => b.sen - a.sen)[0];
+    state.chat.push({ role:"ai", text:`This month you've spent ${rm(spent)} across ${state.transactions.length} transactions. Top category is ${topCat.icon} ${topCat.name} (${rm(topCat.sen)}).\n\nTry asking: "Which wallet do I spend most from?" or "Log RM 18 lunch at Mamak using MAE".` });
+  }
+  render();
+  view.scrollTop = view.scrollHeight;
+}
+
+function renderNav() {
+  const activeTab = ["home","add","receipt","text","busy","applepay","manual","confirm","tx"].includes(state.screen)
+    ? "home"
+    : state.screen;
+  const tabs = [
+    ["home", "🏠", "Home"],
+    ["insights", "📊", "Insights"],
+    ["ai", "✨", "AI"],
+    ["setup", "⚙️", "Setup"]
+  ];
+  nav.innerHTML = tabs.map(([id, ico, lbl]) =>
+    `<button class="${activeTab === id ? "on" : ""}" data-go="${id}"><span>${ico}</span>${lbl}</button>`
+  ).join("");
+}
+
+function renderOverlay() {
+  if (!state.locked) { overlay.innerHTML = ""; return; }
+  overlay.innerHTML = `<div class="lock-screen">
+    <div class="lock-icon">🔐</div>
+    <h2>DuitLog is Locked</h2>
+    <p>Protected by single-owner WebAuthn Passkey (Face ID / Touch ID) before loading your spending data.</p>
+    <button class="btn" style="max-width:240px" data-act="unlock">Unlock with Face ID</button>
+    <div class="small" style="color:rgba(255,255,255,.65);margin-top:12px">Mockup preview • no biometric prompt runs</div>
+  </div>`;
+}
+
+function render() {
+  view.innerHTML = screens[state.screen]();
+  renderNav();
+  renderOverlay();
+  const ring = view.querySelector(".ring .v");
+  if (ring) requestAnimationFrame(() => { ring.style.strokeDashoffset = ring.dataset.off; });
+}
+
+function go(screen) {
+  if (!screens[screen]) return;
+  state.screen = screen;
+  render();
+  view.scrollTop = 0;
+}
+
+function runExtraction(draft) {
+  state.draft = draft;
+  go("busy");
+  setTimeout(() => { go("confirm"); }, 700);
+}
+
+function exportCsv() {
+  const header = ["Date","Time","Merchant","Category","Wallet","Amount_RM","Source","Note","Audit_ID"];
+  const rows = state.transactions.map(t => [
+    t.date, t.time, t.merchant, catOf(t.category).name, walletOf(t.wallet).name,
+    (t.amountSen / 100).toFixed(2), t.source, t.note, t.audit
+  ].map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","));
+  const csv = [header.join(","), ...rows].join("\n");
+  const blob = new Blob([csv], { type:"text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "duitlog-dec-2026.csv";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  toast("Exported duitlog-dec-2026.csv");
+}
+
+nav.addEventListener("click", e => {
+  const b = e.target.closest("[data-go]");
+  if (b) go(b.dataset.go);
+});
+
+overlay.addEventListener("click", e => {
+  if (e.target.closest('[data-act="unlock"]')) {
+    state.locked = false;
+    renderOverlay();
+    toast("Unlocked via Passkey (simulated)");
+  }
+});
+
+view.addEventListener("change", e => {
+  if (e.target.id === "slip-file" && e.target.files?.[0]) {
+    if (state.uploadUrl) URL.revokeObjectURL(state.uploadUrl);
+    state.uploadUrl = URL.createObjectURL(e.target.files[0]);
+    render();
+  }
+});
+
+view.addEventListener("submit", e => {
+  if (e.target.id === "chat-form") {
+    e.preventDefault();
+    const inp = document.getElementById("chat-input");
+    const val = inp.value;
+    inp.value = "";
+    handleAiPrompt(val);
+  }
+});
+
+view.addEventListener("click", e => {
+  const goEl = e.target.closest("[data-go]");
+  if (goEl) { go(goEl.dataset.go); return; }
+
+  const fw = e.target.closest("[data-filter-wallet]");
+  if (fw) {
+    const id = fw.dataset.filterWallet;
+    state.walletFilter = state.walletFilter === id ? null : id;
+    render(); return;
+  }
+
+  const txEl = e.target.closest("[data-tx]");
+  if (txEl) {
+    state.selectedTxId = Number(txEl.dataset.tx);
+    state.draft = { wallet: state.transactions.find(t => t.id === state.selectedTxId)?.wallet || "mae" };
+    go("tx"); return;
+  }
+
+  const slip = e.target.closest("[data-slip]");
+  if (slip) {
+    const s = SAMPLE_SLIPS.find(x => x.id === slip.dataset.slip);
+    if (s) runExtraction({ ...s, source:"DuitNow AI" });
+    return;
+  }
+
+  const fill = e.target.closest("[data-fill]");
+  if (fill) {
+    const ta = document.getElementById("ai-text");
+    if (ta) ta.value = fill.dataset.fill;
+    return;
+  }
+
+  const mw = e.target.closest("[data-manual-wallet]");
+  if (mw) {
+    state.draft = { ...(state.draft || {}), wallet: mw.dataset.manualWallet };
+    mw.parentElement.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", c === mw));
+    return;
+  }
+
+  const dw = e.target.closest("[data-draft-wallet]");
+  if (dw) {
+    if (state.draft) state.draft.wallet = dw.dataset.draftWallet;
+    dw.parentElement.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", c === dw));
+    return;
+  }
+
+  const ew = e.target.closest("[data-edit-wallet]");
+  if (ew) {
+    if (state.draft) state.draft.wallet = ew.dataset.editWallet;
+    ew.parentElement.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", c === ew));
+    return;
+  }
+
+  const rng = e.target.closest("[data-range]");
+  if (rng) { state.range = Number(rng.dataset.range); state.selectedDay = null; render(); return; }
+
+  const day = e.target.closest("[data-day]");
+  if (day) { state.selectedDay = day.dataset.day; render(); return; }
+
+  const catToggle = e.target.closest("[data-cat-toggle]");
+  if (catToggle) {
+    const id = catToggle.dataset.catToggle;
+    state.catFilter = state.catFilter === id ? null : id;
+    render(); return;
+  }
+
+  const promptBtn = e.target.closest("[data-prompt]");
+  if (promptBtn) { handleAiPrompt(promptBtn.dataset.prompt); return; }
+
+  const confirmProp = e.target.closest("[data-confirm-prop]");
+  if (confirmProp) {
+    const m = state.chat[Number(confirmProp.dataset.confirmProp)];
+    if (m?.proposal && m.proposal.status === "pending") {
+      addTransaction(m.proposal);
+      m.proposal.status = "saved";
+      render();
+      toast("Confirmed & saved to ledger");
+    }
+    return;
+  }
+
+  const cancelProp = e.target.closest("[data-cancel-prop]");
+  if (cancelProp) {
+    const m = state.chat[Number(cancelProp.dataset.cancelProp)];
+    if (m?.proposal && m.proposal.status === "pending") {
+      m.proposal.status = "cancelled";
+      render();
+    }
+    return;
+  }
+
+  const act = e.target.closest("[data-act]")?.dataset.act;
+  if (!act) return;
+
+  if (act === "clear-wallet") { state.walletFilter = null; render(); }
+  else if (act === "lock") { state.locked = true; renderOverlay(); }
+  else if (act === "extract-upload") {
+    runExtraction({
+      amountSen: 2490, merchant:"Restoran Ali Maju", wallet:"mae",
+      category:"food", date:TODAY, time:new Date().toTimeString().slice(0,5),
+      note:"Simulated OCR extraction from uploaded image", source:"Receipt AI"
+    });
+  }
+  else if (act === "parse-text") {
+    const raw = document.getElementById("ai-text")?.value || "";
+    if (!raw.trim()) { toast("Type an expense first"); return; }
+    runExtraction(parseNaturalText(raw));
+  }
+  else if (act === "sim-applepay") {
+    const now = Date.now();
+    if (now - state.lastApplePayAt < 15000) {
+      state.applePayResult = { dup:true, msg:"Duplicate ignored! Matched RM 22.50 • FamilyMart KL Sentral within ±10 min dedup window." };
+      toast("Duplicate prevented");
+      render();
+      return;
+    }
+    state.lastApplePayAt = now;
+    addTransaction({
+      amountSen: 2250, merchant:"FamilyMart KL Sentral", wallet:"rakyat",
+      category:"food", date:TODAY, time:new Date().toTimeString().slice(0,5),
+      source:"Apple Pay", note:"Silent iOS Shortcuts webhook"
+    });
+    state.applePayResult = { dup:false, msg:"Logged RM 22.50 at FamilyMart KL Sentral (Bank Rakyat) via Apple Pay webhook." };
+    toast("Apple Pay logged: RM 22.50");
+    go("home");
+  }
+  else if (act === "save-manual") {
+    const amt = toSen(document.getElementById("m-amt")?.value);
+    if (!amt) { toast("Enter a valid RM amount"); return; }
+    addTransaction({
+      amountSen: amt,
+      merchant: document.getElementById("m-mer")?.value || "Spending",
+      wallet: state.draft?.wallet || "mae",
+      category: document.getElementById("m-cat")?.value || "other",
+      date: document.getElementById("m-date")?.value || TODAY,
+      time: document.getElementById("m-time")?.value || "12:00",
+      note: document.getElementById("m-note")?.value || "",
+      source: "Manual"
+    });
+    state.draft = null;
+    toast("Saved " + rm(amt));
+    go("home");
+  }
+  else if (act === "save-draft") {
+    const amt = toSen(document.getElementById("c-amt")?.value);
+    if (!amt) { toast("Enter a valid RM amount"); return; }
+    addTransaction({
+      amountSen: amt,
+      merchant: document.getElementById("c-mer")?.value || "Spending",
+      wallet: state.draft?.wallet || "mae",
+      category: document.getElementById("c-cat")?.value || "other",
+      date: document.getElementById("c-date")?.value || TODAY,
+      time: document.getElementById("c-time")?.value || "12:00",
+      note: document.getElementById("c-note")?.value || "",
+      source: state.draft?.source || "AI"
+    });
+    state.draft = null;
+    toast("Saved " + rm(amt));
+    go("home");
+  }
+  else if (act === "update-tx") {
+    const t = state.transactions.find(x => x.id === state.selectedTxId);
+    const amt = toSen(document.getElementById("e-amt")?.value);
+    if (!t || !amt) { toast("Enter a valid RM amount"); return; }
+    t.amountSen = amt;
+    t.merchant = document.getElementById("e-mer")?.value.trim() || t.merchant;
+    t.wallet = state.draft?.wallet || t.wallet;
+    t.category = document.getElementById("e-cat")?.value || t.category;
+    t.date = document.getElementById("e-date")?.value || t.date;
+    t.time = document.getElementById("e-time")?.value || t.time;
+    t.note = document.getElementById("e-note")?.value || "";
+    state.transactions.sort((a, b) => (b.date + " " + b.time).localeCompare(a.date + " " + a.time));
+    toast("Updated transaction");
+    go("home");
+  }
+  else if (act === "delete-tx") {
+    state.transactions = state.transactions.filter(x => x.id !== state.selectedTxId);
+    state.selectedTxId = null;
+    toast("Transaction deleted");
+    go("home");
+  }
+  else if (act === "save-budget") {
+    const amt = toSen(document.getElementById("b-limit")?.value);
+    if (amt < 10000) { toast("Limit should be at least RM 100"); return; }
+    state.budgetSen = amt;
+    toast("Monthly limit updated to " + rm(amt));
+    render();
+  }
+  else if (act === "rotate-token") {
+    state.webhookToken = "dl_wt_" + randHex(16);
+    render();
+    toast("Webhook token rotated");
+  }
+  else if (act === "toggle-mcp") {
+    state.mcpConfirmWrite = !state.mcpConfirmWrite;
+    render();
+    toast(state.mcpConfirmWrite ? "AI writes require confirmation" : "AI auto-write enabled (demo)");
+  }
+  else if (act === "export-csv") {
+    exportCsv();
+  }
+});
+
+render();
+</script>
+</body>
+</html>

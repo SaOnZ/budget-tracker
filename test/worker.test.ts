@@ -1,0 +1,361 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../worker/index.ts";
+
+function createD1() {
+  const db = new DatabaseSync(":memory:");
+  for (const file of readdirSync("migrations").sort()) {
+    db.exec(readFileSync(`migrations/${file}`, "utf8"));
+  }
+  const prepare = (sql: string, args: any[] = []) => ({
+    bind: (...a: any[]) => prepare(sql, a),
+    run: async () => {
+      const info = db.prepare(sql).run(...args);
+      return { meta: { changes: Number(info.changes ?? 0) } };
+    },
+    all: async () => ({ results: db.prepare(sql).all(...args) }),
+  });
+  return {
+    raw: db,
+    prepare,
+    batch: async (list: any[]) => {
+      for (const s of list) await s.run();
+    },
+  };
+}
+
+let env: any;
+let dbRef: ReturnType<typeof createD1>;
+let session: string;
+
+const req = (
+  path: string,
+  method = "GET",
+  body?: unknown,
+  headers: Record<string, string> = {},
+  cookie = session
+) =>
+  worker.fetch(
+    new Request("https://budget.example.workers.dev" + path, {
+      method,
+      headers: {
+        ...(cookie ? { cookie } : {}),
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        ...headers,
+      },
+      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+    }),
+    env
+  );
+
+const loginReq = (token: string, ip = "1.2.3.4") =>
+  worker.fetch(
+    new Request("https://budget.example.workers.dev/api/login", {
+      method: "POST",
+      headers: { "cf-connecting-ip": ip, "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+    }),
+    env
+  );
+
+beforeEach(async () => {
+  dbRef = createD1();
+  env = {
+    APP_TOKEN: "master-test-token-123456",
+    DATA_ENCRYPTION_KEY: "test-encryption-key-32-bytes-minimum!",
+    DB: dbRef,
+    GEMINI_API_KEY: "",
+    GROQ_API_KEY: "",
+  };
+  const res = await loginReq(env.APP_TOKEN);
+  session = res.headers.get("set-cookie")!.split(";")[0];
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("auth & perimeter security", () => {
+  it("rejects unauthenticated access and token-as-cookie attempts", async () => {
+    for (const c of ["", "dl_session=wrong", `dl_session=${env.APP_TOKEN}`]) {
+      expect((await req("/api/transactions", "GET", undefined, {}, c)).status).toBe(401);
+    }
+  });
+
+  it("sets hardened HttpOnly Secure SameSite=Strict cookie on login", async () => {
+    const res = await loginReq(env.APP_TOKEN, "5.5.5.5");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toMatch(
+      /^dl_session=[0-9a-f]{64}; .*HttpOnly.*Secure.*SameSite=Strict/
+    );
+  });
+
+  it("rate limits wrong logins per IP and per IPv6 /64 prefix", async () => {
+    for (let i = 0; i < 5; i++) {
+      expect((await loginReq("wrong", `2001:db8:aa:bb::${i + 1}`)).status).toBe(401);
+    }
+    expect((await loginReq(env.APP_TOKEN, "2001:db8:aa:bb:1111:2222:3333:4444")).status).toBe(429);
+    expect((await loginReq(env.APP_TOKEN, "2001:db8:aa:cc::1")).status).toBe(200);
+  });
+
+  it("blocks cross-origin mutations (CSRF)", async () => {
+    const res = await req(
+      "/api/transactions",
+      "POST",
+      {
+        tx_date: "2026-12-24",
+        tx_time: "12:00",
+        amount_sen: 1200,
+        wallet: "mae",
+        category: "food",
+        merchant: "Test",
+      },
+      { origin: "https://evil.example" }
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it("stops streaming oversized login bodies without content-length", async () => {
+    let sent = 0;
+    const body = new ReadableStream({
+      pull(c) {
+        if (sent++ > 50) return c.close();
+        c.enqueue(new Uint8Array(1000));
+      },
+    });
+    const res = await worker.fetch(
+      new Request("https://budget.example.workers.dev/api/login", {
+        method: "POST",
+        body,
+        duplex: "half",
+      } as RequestInit),
+      env
+    );
+    expect(res.status).toBe(413);
+    expect(sent).toBeLessThan(10);
+  });
+
+  it("invalidates sessions on logout and master token rotation", async () => {
+    expect((await req("/api/logout", "POST")).status).toBe(200);
+    expect((await req("/api/transactions")).status).toBe(401);
+    const res = await loginReq(env.APP_TOKEN);
+    session = res.headers.get("set-cookie")!.split(";")[0];
+    env.APP_TOKEN = "rotated-master-token-999";
+    expect((await req("/api/transactions")).status).toBe(401);
+  });
+});
+
+describe("transactions & AES-256-GCM encryption", () => {
+  it("encrypts merchant and note in D1, supports CRUD, insights, and audit log", async () => {
+    const created: any = await (
+      await req("/api/transactions", "POST", {
+        tx_date: "2026-12-24",
+        tx_time: "09:15",
+        amount_sen: 1450,
+        wallet: "mae",
+        category: "food",
+        merchant: "Secret Nasi Lemak",
+        note: "Private note 123",
+      })
+    ).json();
+
+    expect(created.merchant).toBe("Secret Nasi Lemak");
+
+    // Confirm raw SQLite row stores ciphertext, NEVER plaintext!
+    const rawRow = dbRef.raw.prepare("SELECT merchant_enc, note_enc FROM transactions WHERE id = ?").get(created.id) as any;
+    expect(rawRow.merchant_enc).toMatch(/^v1:/);
+    expect(rawRow.merchant_enc).not.toContain("Secret Nasi Lemak");
+    expect(rawRow.note_enc).toMatch(/^v1:/);
+    expect(rawRow.note_enc).not.toContain("Private note 123");
+
+    const listed: any = await (await req("/api/transactions?month=2026-12")).json();
+    expect(listed).toHaveLength(1);
+    expect(listed[0].merchant).toBe("Secret Nasi Lemak");
+
+    const updated: any = await (
+      await req(`/api/transactions/${created.id}`, "PUT", {
+        tx_date: "2026-12-24",
+        tx_time: "09:15",
+        amount_sen: 1650,
+        wallet: "rakyat",
+        category: "food",
+        merchant: "Updated Cafe",
+        note: "Edited",
+      })
+    ).json();
+    expect(updated.amount_sen).toBe(1650);
+    expect(updated.wallet).toBe("rakyat");
+
+    const ins: any = await (await req("/api/insights?month=2026-12")).json();
+    expect(ins.total_sen).toBe(1650);
+    expect(ins.by_wallet.rakyat).toBe(1650);
+
+    const audit: any = await (await req("/api/audit")).json();
+    expect(audit.some((a: any) => a.action === "create")).toBe(true);
+    expect(audit.some((a: any) => a.action === "update")).toBe(true);
+
+    expect((await req(`/api/transactions/${created.id}`, "DELETE")).status).toBe(200);
+    expect(await (await req("/api/transactions?month=2026-12")).json()).toEqual([]);
+  });
+
+  it("exports CSV with safe headers", async () => {
+    await req("/api/transactions", "POST", {
+      tx_date: "2026-12-24",
+      tx_time: "10:00",
+      amount_sen: 5000,
+      wallet: "rakyat",
+      category: "transport",
+      merchant: "Petronas",
+      note: "Fuel",
+    });
+    const res = await req("/api/export?format=csv&month=2026-12");
+    expect(res.status).toBe(200);
+    const csv = await res.text();
+    expect(csv).toContain("Petronas");
+    expect(csv).toContain("50.00");
+  });
+});
+
+describe("write-only webhooks & deduplication", () => {
+  it("allows webhook_write token to insert Apple Pay & dedup repeats, but NOT read data", async () => {
+    const tok: any = await (
+      await req("/api/tokens", "POST", { label: "iPhone", scope: "webhook_write" })
+    ).json();
+
+    // Write-only token MUST fail on authenticated read endpoints
+    expect(
+      (await req("/api/transactions", "GET", undefined, { authorization: `Bearer ${tok.token}` }, "")).status
+    ).toBe(401);
+
+    const payload = {
+      amount: "22.50",
+      merchant: "FamilyMart KL Sentral",
+      card_or_pass: "Bank Rakyat Debit",
+      timestamp: "2026-12-24T12:04:00+08:00",
+    };
+
+    const r1: any = await (
+      await req("/api/webhook/apple-pay", "POST", payload, { authorization: `Bearer ${tok.token}` }, "")
+    ).json();
+    expect(r1.ok).toBe(true);
+    expect(r1.duplicate).toBe(false);
+
+    // Repeat within ±10 min -> deduplicated
+    const r2: any = await (
+      await req(
+        "/api/webhook/apple-pay",
+        "POST",
+        { ...payload, timestamp: "2026-12-24T12:07:00+08:00" },
+        { authorization: `Bearer ${tok.token}` },
+        ""
+      )
+    ).json();
+    expect(r2.ok).toBe(true);
+    expect(r2.duplicate).toBe(true);
+    expect(r2.id).toBe(r1.id);
+
+    const list: any = await (await req("/api/transactions?month=2026-12")).json();
+    expect(list).toHaveLength(1);
+    expect(list[0].wallet).toBe("rakyat");
+    expect(list[0].source).toBe("apple_pay");
+
+    // Revoking token immediately blocks further writes
+    expect((await req(`/api/tokens/${tok.id}`, "DELETE")).status).toBe(200);
+    expect(
+      (await req("/api/webhook/apple-pay", "POST", payload, { authorization: `Bearer ${tok.token}` }, "")).status
+    ).toBe(401);
+  });
+});
+
+describe("AI fallback & MCP scopes", () => {
+  it("falls back cleanly to local parser when no AI keys are configured", async () => {
+    const res: any = await (
+      await req("/api/ai/extract", "POST", { text: "beli kopi RM 11.90 pakai bank islam" })
+    ).json();
+    expect(res.provider).toBe("local-parser");
+    expect(res.draft).toMatchObject({ amount_sen: 1190, wallet: "islam", category: "food" });
+  });
+
+  it("enforces mcp_read vs mcp_readwrite scopes and dry_run previews", async () => {
+    const readTok: any = await (
+      await req("/api/tokens", "POST", { label: "Reader", scope: "mcp_read" })
+    ).json();
+    const rwTok: any = await (
+      await req("/api/tokens", "POST", { label: "Writer", scope: "mcp_readwrite" })
+    ).json();
+
+    // mcp_read hides log_spending from tools/list
+    const listRead: any = await (
+      await req(
+        "/mcp",
+        "POST",
+        { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        { authorization: `Bearer ${readTok.token}` },
+        ""
+      )
+    ).json();
+    expect(listRead.result.tools.map((t: any) => t.name)).not.toContain("log_spending");
+
+    // mcp_read calling log_spending is denied
+    const denyWrite: any = await (
+      await req(
+        "/mcp",
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "log_spending",
+            arguments: { amount_rm: 15, merchant: "Zus", wallet: "mae", category: "food" },
+          },
+        },
+        { authorization: `Bearer ${readTok.token}` },
+        ""
+      )
+    ).json();
+    expect(denyWrite.error.code).toBe(-32003);
+
+    // mcp_readwrite supports dry_run without writing
+    const dry: any = await (
+      await req(
+        "/mcp",
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: {
+            name: "log_spending",
+            arguments: { amount_rm: 16.5, merchant: "Zus Coffee", wallet: "mae", category: "food", dry_run: true },
+          },
+        },
+        { authorization: `Bearer ${rwTok.token}` },
+        ""
+      )
+    ).json();
+    expect(dry.result.content[0].text).toContain("dry_run");
+    expect(await (await req("/api/transactions?month=2026-12")).json()).toEqual([]);
+
+    // Actual MCP write saves with source='mcp'
+    const realWrite: any = await (
+      await req(
+        "/mcp",
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: {
+            name: "log_spending",
+            arguments: { amount_rm: 16.5, merchant: "Zus Coffee", wallet: "mae", category: "food", tx_date: "2026-12-24" },
+          },
+        },
+        { authorization: `Bearer ${rwTok.token}` },
+        ""
+      )
+    ).json();
+    expect(realWrite.result.content[0].text).toContain('"ok": true');
+    const saved: any = await (await req("/api/transactions?month=2026-12")).json();
+    expect(saved[0].source).toBe("mcp");
+  });
+});

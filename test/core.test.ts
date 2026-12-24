@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+import {
+  inferCategory,
+  inferWalletFromCard,
+  isDate,
+  isMonth,
+  isTime,
+  parseExpenseText,
+  parseRmToSen,
+  rm,
+  safeCsvCell,
+  stripPii,
+  transactionsToCsv,
+  validateTransactionInput,
+} from "../src/core.ts";
+
+describe("core money & date helpers", () => {
+  it("formats sen accurately as MYR", () => {
+    expect(rm(0)).toBe("RM 0.00");
+    expect(rm(1850)).toBe("RM 18.50");
+    expect(rm(250000)).toBe("RM 2,500.00");
+    expect(rm(-500)).toBe("−RM 5.00");
+  });
+
+  it("parses RM strings into integer sen", () => {
+    expect(parseRmToSen("RM 18.50")).toBe(1850);
+    expect(parseRmToSen("1,234.99")).toBe(123499);
+    expect(parseRmToSen(22.5)).toBe(2250);
+    expect(parseRmToSen("-10")).toBe(1000); // strips non-numeric sign; negative handled by validation
+    expect(parseRmToSen("abc")).toBe(0);
+    expect(parseRmToSen(0)).toBe(0);
+  });
+
+  it("validates calendar dates, months, and times", () => {
+    expect(isDate("2026-12-24")).toBe(true);
+    expect(isDate("2026-02-30")).toBe(false);
+    expect(isMonth("2026-12")).toBe(true);
+    expect(isMonth("2026-13")).toBe(false);
+    expect(isTime("09:05")).toBe(true);
+    expect(isTime("25:00")).toBe(false);
+  });
+});
+
+describe("PII stripping & Malaysian parsers", () => {
+  it("redacts account numbers, IC numbers, emails, and MY phone numbers", () => {
+    const raw = "IC 990101-14-5678 acct 1234 5678 9012 3456 email a@b.com phone 012-3456789";
+    const clean = stripPii(raw);
+    expect(clean).not.toContain("990101-14-5678");
+    expect(clean).not.toContain("1234 5678 9012 3456");
+    expect(clean).not.toContain("3456");
+    expect(clean).not.toContain("a@b.com");
+    expect(clean).not.toContain("012-3456789");
+    expect(clean).toContain("[IC_REDACTED]");
+    expect(clean).toContain("[ACCOUNT_REDACTED]");
+    expect(clean).toContain("[EMAIL_REDACTED]");
+    expect(clean).toContain("[PHONE_REDACTED]");
+  });
+
+  it("maps Malaysian banks and wallets correctly", () => {
+    expect(inferWalletFromCard("Bank Rakyat Debit")).toBe("rakyat");
+    expect(inferWalletFromCard("BIMB Card")).toBe("islam");
+    expect(inferWalletFromCard("Touch n Go eWallet")).toBe("tng");
+    expect(inferWalletFromCard("Maybank MAE")).toBe("mae");
+    expect(inferWalletFromCard("Tunai")).toBe("cash");
+  });
+
+  it("parses BM/EN natural spending text", () => {
+    const fixed = { date: "2026-12-24", time: "12:00", month: "2026-12" };
+    const p1 = parseExpenseText("beli nasi campur RM 12.50 pakai MAE", fixed);
+    expect(p1).toMatchObject({ amount_sen: 1250, wallet: "mae", category: "food", tx_date: "2026-12-24" });
+
+    const p2 = parseExpenseText("isi minyak Petron RM 50 bank rakyat", fixed);
+    expect(p2).toMatchObject({ amount_sen: 5000, wallet: "rakyat", category: "transport" });
+
+    const p3 = parseExpenseText("topup toll RM 30 tng", fixed);
+    expect(p3).toMatchObject({ amount_sen: 3000, wallet: "tng", category: "transport" });
+    expect(inferCategory("CelcomDigi Postpaid")).toBe("bills");
+  });
+
+  it("validates transaction input strictly", () => {
+    expect(
+      validateTransactionInput({
+        amount_sen: 1500,
+        tx_date: "2026-12-24",
+        tx_time: "12:00",
+        wallet: "mae",
+        category: "food",
+        merchant: "Mamak",
+        note: "",
+      }).ok
+    ).toBe(true);
+
+    expect(
+      validateTransactionInput({
+        amount_sen: -100,
+        tx_date: "2026-12-24",
+        tx_time: "12:00",
+        wallet: "mae",
+        category: "food",
+        merchant: "Mamak",
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateTransactionInput({
+        amount_sen: 1500,
+        tx_date: "2026-02-30",
+        tx_time: "12:00",
+        wallet: "mae",
+        category: "food",
+        merchant: "Mamak",
+      }).ok
+    ).toBe(false);
+  });
+
+  it("protects CSV export against formula injection", () => {
+    expect(safeCsvCell("=SUM(A1:A2)")).toBe(`"'=SUM(A1:A2)"`);
+    const csv = transactionsToCsv([
+      {
+        id: "tx_1",
+        tx_date: "2026-12-24",
+        tx_time: "12:00",
+        amount_sen: 1250,
+        wallet: "mae",
+        category: "food",
+        merchant: "+EvilCorp",
+        note: 'Quote "test"',
+        source: "manual",
+        audit_id: "aud_1",
+        created_at: 1,
+        updated_at: 1,
+      },
+    ]);
+    expect(csv).toContain(`"'+EvilCorp"`);
+    expect(csv).toContain(`"Quote ""test"""`);
+  });
+});
