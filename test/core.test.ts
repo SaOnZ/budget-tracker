@@ -86,10 +86,13 @@ describe("PII stripping & Malaysian parsers", () => {
     expect(isLikelySpendingNotification("MAE: You paid RM 14.50 to Village Park via DuitNow QR").ok).toBe(true);
     expect(isLikelySpendingNotification("RHB: Debit Card purchase of RM 22.50 at FamilyMart").ok).toBe(true);
     expect(isLikelySpendingNotification("TNG eWallet: RM 4.80 paid for PLUS RFID Toll").ok).toBe(true);
+    expect(isLikelySpendingNotification("TNG eWallet: You paid RM12.50 to Restoran Ali. Earned 12 GOrewards points!").ok).toBe(true);
+    expect(isLikelySpendingNotification("MAE: Payment of RM 18.00 successful! Earn cashback next time").ok).toBe(true);
     expect(isLikelySpendingNotification("Bank Islam: Payment of RM 98.00 successful").ok).toBe(true);
 
     expect(isLikelySpendingNotification("Your OTP for RM 50.00 is 123456").ok).toBe(false);
     expect(isLikelySpendingNotification("Win up to RM 10,000 cashback this weekend!").ok).toBe(false);
+    expect(isLikelySpendingNotification("Earn 500 reward points when you spend RM 50").ok).toBe(false);
     expect(isLikelySpendingNotification("You received RM 50.00 from Ali").ok).toBe(false);
     expect(isLikelySpendingNotification("Reload successful RM 100.00 into your TNG eWallet").ok).toBe(false);
     expect(isLikelySpendingNotification("Welcome to MAE! Check out new features").ok).toBe(false);

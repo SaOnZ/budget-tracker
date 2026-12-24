@@ -335,11 +335,18 @@ export function isLikelySpendingNotification(
     return { ok: false, reason: "OTP or auth prompt" };
   }
 
-  const isPromo =
-    /\b(cashback|promo|promotion|voucher|win up to|reward|points|congratulations|limited time|exclusive|enjoy up to|discount up to|earn up to|campaign|lucky draw)\b/i.test(
+  const isHardPromo =
+    /\b(win up to|lucky draw|limited time|exclusive offer|campaign|discount up to|earn up to|promo code)\b/i.test(
       cleaned
     );
-  if (isPromo) return { ok: false, reason: "Promotional alert" };
+  if (isHardPromo) return { ok: false, reason: "Promotional alert" };
+
+  // Allow completed payment alerts that mention points/rewards/cashback (e.g. TNG GOrewards)
+  const isSoftPromo =
+    /\b(cashback|promo|promotion|voucher|reward|rewards|points|congratulations|enjoy up to)\b/i.test(
+      cleaned
+    );
+  if (isSoftPromo && !hasCompletedSpend) return { ok: false, reason: "Promotional alert" };
 
   const isIncomingOrReload =
     /\b(you received|received rm|credited|incoming|refund|reload successful|top[- ]?up successful|added to your|deposited|salary|bonus|cash[- ]?in)\b/i.test(

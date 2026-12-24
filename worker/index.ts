@@ -8,6 +8,7 @@ import {
   parseExpenseText,
   parseRmToSen,
   rm,
+  stripPii,
   transactionsToCsv,
   validateTransactionInput,
   validateWalletInput,
@@ -49,6 +50,7 @@ import {
   listWallets,
   saveSettings,
   updateTransaction,
+  writeAudit,
 } from "./store.ts";
 
 export type Env = {
@@ -176,6 +178,8 @@ async function handleWebhook(
 
     const check = isLikelySpendingNotification(combined);
     if (!check.ok) {
+      const preview = stripPii(combined).replace(/\s+/g, " ").slice(0, 120);
+      await writeAudit(env, "notif_ignored", "notification", null, `${check.reason}: ${preview}`);
       return json({ ok: true, ignored: true, saved: false, reason: check.reason, summary: "" });
     }
 
@@ -198,6 +202,8 @@ async function handleWebhook(
     }
 
     if (!draft) {
+      const preview = stripPii(combined).replace(/\s+/g, " ").slice(0, 120);
+      await writeAudit(env, "notif_ignored", "notification", null, `Unparseable: ${preview}`);
       return json({ ok: true, ignored: true, saved: false, reason: "Could not parse spending amount", summary: "" });
     }
 

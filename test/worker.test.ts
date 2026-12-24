@@ -271,17 +271,40 @@ describe("write-only webhooks & deduplication", () => {
     ).json();
     const auth = { authorization: `Bearer ${tok.token}` };
 
-    // Promo -> HTTP 200 ignored, no row written
+    // Promo with fake account number -> HTTP 200 ignored, audited with PII stripped!
     const promo: any = await (
       await req(
         "/api/webhook/notification",
         "POST",
-        { app: "TNG eWallet", title: "Promo", body: "Win up to RM 10,000 cashback!" },
+        { app: "TNG eWallet", title: "Promo", body: "Win up to RM 10,000 cashback! Acct 1234 5678 9012 3456" },
         auth,
         ""
       )
     ).json();
     expect(promo).toMatchObject({ ok: true, ignored: true, saved: false, summary: "" });
+
+    const auditAfterPromo: any = await (await req("/api/audit")).json();
+    const ignoredLog = auditAfterPromo.find((a: any) => a.action === "notif_ignored");
+    expect(ignoredLog).toBeTruthy();
+    expect(ignoredLog.detail).not.toContain("1234 5678 9012 3456");
+    expect(ignoredLog.detail).toContain("[ACCOUNT_REDACTED]");
+
+    // TNG completed payment mentioning GOrewards points -> MUST still be saved!
+    const tngRewards: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        {
+          app: "TNG eWallet",
+          title: "Payment Successful",
+          body: "You paid RM 12.50 to Restoran Ali. Earned 12 GOrewards points!",
+          timestamp: "2026-12-24T13:15:00+08:00",
+        },
+        auth,
+        ""
+      )
+    ).json();
+    expect(tngRewards).toMatchObject({ ok: true, ignored: false, saved: true, duplicate: false });
 
     // Incoming transfer -> HTTP 200 ignored, no row written
     const incoming: any = await (
@@ -363,8 +386,9 @@ describe("write-only webhooks & deduplication", () => {
     expect(rhbNotif).toMatchObject({ ok: true, duplicate: true, saved: false, summary: "" });
 
     const list: any = await (await req("/api/transactions?month=2026-12")).json();
-    expect(list).toHaveLength(2);
+    expect(list).toHaveLength(3);
     expect(list.some((t: any) => t.source === "notification" && t.wallet === "mae")).toBe(true);
+    expect(list.some((t: any) => t.source === "notification" && t.wallet === "tng" && t.amount_sen === 1250)).toBe(true);
   });
 });
 
