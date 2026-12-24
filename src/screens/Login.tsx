@@ -4,12 +4,15 @@ import { api, ApiError } from "../api.ts";
 
 export function Login({
   hasPasskeys,
+  notice,
   onLoggedIn,
 }: {
   hasPasskeys: boolean;
+  notice?: string;
   onLoggedIn: () => void;
 }) {
   const [token, setToken] = useState("");
+  const [showToken, setShowToken] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -51,6 +54,7 @@ export function Login({
         Private personal spending tracker. Sign in with Face ID / Passkey or your master token.
       </p>
 
+      {notice && !error && <div className="notice">{notice}</div>}
       {error && <div className="error-box">{error}</div>}
 
       {hasPasskeys && (
@@ -63,14 +67,24 @@ export function Login({
         <label htmlFor="master-token" style={{ marginTop: 0 }}>
           Master Access Token
         </label>
-        <input
-          id="master-token"
-          type="password"
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
-          placeholder="Paste your APP_TOKEN"
-          autoComplete="current-password"
-        />
+        <div className="pw-wrap">
+          <input
+            id="master-token"
+            type={showToken ? "text" : "password"}
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder="Paste your APP_TOKEN"
+            autoComplete="current-password"
+          />
+          <button
+            type="button"
+            className="pw-toggle"
+            aria-label={showToken ? "Hide token" : "Show token"}
+            onClick={() => setShowToken((v) => !v)}
+          >
+            {showToken ? "🙈" : "👁"}
+          </button>
+        </div>
         <button className="btn" type="submit" disabled={busy || !token.trim()}>
           {busy ? "Signing in…" : "Sign In"}
         </button>

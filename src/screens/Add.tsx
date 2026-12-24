@@ -16,33 +16,52 @@ type Mode = "hub" | "receipt" | "text" | "manual" | "shortcut" | "busy" | "confi
 
 export function Add({
   initialMode = "hub",
+  initialDraft = null,
   wallets,
   onCancel,
   onSaved,
   onToast,
 }: {
-  initialMode?: "hub" | "receipt" | "text" | "manual";
+  initialMode?: "hub" | "receipt" | "text" | "manual" | "confirm";
+  initialDraft?: TransactionInput | null;
   wallets: WalletDef[];
   onCancel: () => void;
-  onSaved: (txDate: string) => void;
+  onSaved: (txDate: string, keepOpen?: boolean) => void;
   onToast: (msg: string) => void;
 }) {
   const now = nowMY();
-  const [mode, setMode] = useState<Mode>(initialMode);
+  const enteredDirectly = initialMode !== "hub";
+  const [mode, setMode] = useState<Mode>(initialDraft ? "confirm" : initialMode);
   const [error, setError] = useState("");
   const [textInput, setTextInput] = useState("");
   const [imageData, setImageData] = useState<string | null>(null);
-  const [provider, setProvider] = useState("");
+  const [provider, setProvider] = useState(initialDraft ? "prefilled" : "");
   const [saving, setSaving] = useState(false);
 
-  const [amountRm, setAmountRm] = useState("");
-  const [merchant, setMerchant] = useState("");
-  const [wallet, setWallet] = useState<WalletId>("mae");
-  const [category, setCategory] = useState<CategoryId>("food");
-  const [txDate, setTxDate] = useState(now.date);
-  const [txTime, setTxTime] = useState(now.time);
-  const [note, setNote] = useState("");
-  const [source, setSource] = useState<SourceId>("manual");
+  const [amountRm, setAmountRm] = useState(
+    initialDraft ? (initialDraft.amount_sen / 100).toFixed(2) : ""
+  );
+  const [merchant, setMerchant] = useState(initialDraft?.merchant ?? "");
+  const [wallet, setWallet] = useState<WalletId>(initialDraft?.wallet ?? wallets[0]?.id ?? "mae");
+  const [category, setCategory] = useState<CategoryId>(initialDraft?.category ?? "food");
+  const [txDate, setTxDate] = useState(initialDraft?.tx_date ?? now.date);
+  const [txTime, setTxTime] = useState(initialDraft?.tx_time ?? now.time);
+  const [note, setNote] = useState(initialDraft?.note ?? "");
+  const [source, setSource] = useState<SourceId>(initialDraft?.source ?? "manual");
+
+  function resetFormForNext() {
+    const fresh = nowMY();
+    setAmountRm("");
+    setMerchant("");
+    setNote("");
+    setTextInput("");
+    setImageData(null);
+    setProvider("");
+    setTxDate(fresh.date);
+    setTxTime(fresh.time);
+    setError("");
+    setMode("hub");
+  }
 
   function applyDraft(d: TransactionInput, prov: string) {
     setAmountRm((d.amount_sen / 100).toFixed(2));
@@ -81,7 +100,13 @@ export function Add({
     }
   }
 
-  async function save() {
+  function addPreset(rmValue: number) {
+    const current = parseFloat(amountRm);
+    const next = Number.isFinite(current) && current > 0 ? current + rmValue : rmValue;
+    setAmountRm(next.toFixed(2));
+  }
+
+  async function save(keepOpen = false) {
     const amount_sen = parseRmToSen(amountRm);
     if (amount_sen <= 0) {
       setError("Enter a valid RM amount");
@@ -105,13 +130,26 @@ export function Add({
         source,
       });
       onToast(`Saved RM ${(amount_sen / 100).toFixed(2)}`);
-      onSaved(txDate);
+      onSaved(txDate, keepOpen);
+      if (keepOpen) resetFormForNext();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save spending");
     } finally {
       setSaving(false);
     }
   }
+
+  const goBack = () => {
+    setError("");
+    if (mode === "confirm" || mode === "hub") {
+      onCancel();
+      return;
+    }
+    if (enteredDirectly) onCancel();
+    else setMode("hub");
+  };
+
+  const backLabel = mode === "confirm" ? "Discard" : enteredDirectly ? "Back" : "Options";
 
   const walletPicker = (
     <div className="chips">
@@ -124,6 +162,22 @@ export function Add({
         >
           <span className="wdot" style={{ background: w.color }} />
           {w.short}
+        </button>
+      ))}
+    </div>
+  );
+
+  const categoryPicker = (
+    <div className="cat-grid" role="group" aria-label="Category">
+      {CATEGORIES.map((c) => (
+        <button
+          key={c.id}
+          type="button"
+          className={`cat-tile ${category === c.id ? "on" : ""}`}
+          onClick={() => setCategory(c.id)}
+        >
+          <span>{c.icon}</span>
+          {c.name.replace(" & ", "/").split(" ")[0]}
         </button>
       ))}
     </div>
@@ -145,6 +199,14 @@ export function Add({
           value={amountRm}
           onChange={(e) => setAmountRm(e.target.value)}
         />
+        <div className="amt-presets">
+          {[5, 10, 20, 50].map((v) => (
+            <button key={v} type="button" onClick={() => addPreset(v)}>
+              +RM{v}
+            </button>
+          ))}
+        </div>
+
         <label htmlFor="f-mer">Merchant / Description</label>
         <input
           id="f-mer"
@@ -152,16 +214,13 @@ export function Add({
           onChange={(e) => setMerchant(e.target.value)}
           placeholder="e.g. Nasi Lemak, Petronas"
         />
+
         <label>Wallet</label>
         {walletPicker}
-        <label htmlFor="f-cat">Category</label>
-        <select id="f-cat" value={category} onChange={(e) => setCategory(e.target.value as CategoryId)}>
-          {CATEGORIES.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.icon} {c.name}
-            </option>
-          ))}
-        </select>
+
+        <label>Category</label>
+        {categoryPicker}
+
         <div className="grid2">
           <div>
             <label htmlFor="f-date">Date</label>
@@ -175,8 +234,11 @@ export function Add({
         <label htmlFor="f-note">Note (optional)</label>
         <input id="f-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional detail" />
       </div>
-      <button className="btn" disabled={saving} onClick={save}>
+      <button className="btn" disabled={saving} onClick={() => void save(false)}>
         {saving ? "Saving…" : "Save Spending"}
+      </button>
+      <button className="btn alt" disabled={saving} onClick={() => void save(true)}>
+        Save &amp; Add Another
       </button>
     </>
   );
@@ -229,7 +291,7 @@ export function Add({
           <button className="card method" onClick={() => setMode("shortcut")}>
             <span>⚡</span>
             <b>iPhone Shortcuts</b>
-            <small>Apple Pay &amp; Share Sheet</small>
+            <small>Auto-track &amp; Share Sheet</small>
           </button>
         </div>
       </div>
@@ -239,14 +301,30 @@ export function Add({
   if (mode === "receipt") {
     return (
       <div>
-        <button className="link" onClick={() => setMode("hub")}>
-          ‹ Back
+        <button className="link" onClick={goBack}>
+          ‹ {backLabel}
         </button>
         <h1 style={{ margin: "8px 0 4px" }}>Screenshot / Receipt AI</h1>
         <p className="sub" style={{ marginBottom: 12 }}>
           Upload a MAE / TNG / RHB / Bank Islam DuitNow receipt or any bank/e-wallet receipt.
         </p>
-        {error && <div className="error-box">{error}</div>}
+        {error && (
+          <div className="error-box">
+            <div>{error}</div>
+            <button
+              className="btn ghost sm"
+              style={{ marginTop: 8 }}
+              onClick={() => {
+                setError("");
+                setSource("manual");
+                if (textInput.trim()) setMerchant(textInput.trim());
+                setMode("manual");
+              }}
+            >
+              Fill Manually Instead
+            </button>
+          </div>
+        )}
         <div className="preview-box">
           {imageData ? (
             <img src={imageData} alt="Selected receipt" />
@@ -269,7 +347,7 @@ export function Add({
           placeholder="e.g. paid with RHB Bank"
         />
         {imageData && (
-          <button className="btn" onClick={() => runExtract({ image: imageData, text: textInput })}>
+          <button className="btn" onClick={() => void runExtract({ image: imageData, text: textInput })}>
             Extract Expense Details
           </button>
         )}
@@ -280,14 +358,30 @@ export function Add({
   if (mode === "text") {
     return (
       <div>
-        <button className="link" onClick={() => setMode("hub")}>
-          ‹ Back
+        <button className="link" onClick={goBack}>
+          ‹ {backLabel}
         </button>
         <h1 style={{ margin: "8px 0 4px" }}>Quick Text / Voice AI</h1>
         <p className="sub" style={{ marginBottom: 10 }}>
           Type or dictate in English or Bahasa Melayu.
         </p>
-        {error && <div className="error-box">{error}</div>}
+        {error && (
+          <div className="error-box">
+            <div>{error}</div>
+            <button
+              className="btn ghost sm"
+              style={{ marginTop: 8 }}
+              onClick={() => {
+                setError("");
+                setSource("manual");
+                if (textInput.trim()) setMerchant(textInput.trim());
+                setMode("manual");
+              }}
+            >
+              Fill Manually Instead
+            </button>
+          </div>
+        )}
         <div className="card">
           <label htmlFor="ai-text" style={{ marginTop: 0 }}>
             What did you spend on?
@@ -318,7 +412,7 @@ export function Add({
         <button
           className="btn"
           disabled={!textInput.trim()}
-          onClick={() => runExtract({ text: textInput })}
+          onClick={() => void runExtract({ text: textInput })}
         >
           Parse with AI
         </button>
@@ -329,29 +423,34 @@ export function Add({
   if (mode === "shortcut") {
     return (
       <div>
-        <button className="link" onClick={() => setMode("hub")}>
-          ‹ Back
+        <button className="link" onClick={goBack}>
+          ‹ {backLabel}
         </button>
-        <h1 style={{ margin: "8px 0 4px" }}>iPhone Shortcuts Setup</h1>
+        <h1 style={{ margin: "8px 0 4px" }}>iPhone Auto-Tracking</h1>
         <div className="card tight">
-          <b>1. Apple Pay Auto-Log</b>
+          <b>1. Bank Push Alerts (Hands-Free!)</b>
           <p className="small" style={{ marginTop: 4 }}>
-            Shortcuts → Automation → Transaction → Run Immediately → POST JSON to{" "}
-            <code>/api/webhook/apple-pay</code> using a <b>webhook_write</b> token created in Setup.
+            Shortcuts → Automation → Notification → pick MAE, BIMB Mobile, TNG eWallet, RHB Mobile → Run{" "}
+            <b>DuitLog - Bank Notification Helper</b> with <code>Input: Notification</code>.
           </p>
         </div>
         <div className="card tight">
-          <b>2. DuitNow Screenshot Share Sheet</b>
+          <b>2. Apple Pay Tap</b>
           <p className="small" style={{ marginTop: 4 }}>
-            Share any MAE / TNG / RHB / Bank Islam payment screenshot to your shortcut → Base64 encode → POST to{" "}
-            <code>/api/webhook/receipt</code>.
+            Shortcuts → Automation → Transaction → Any Card → Run <b>DuitLog - Apple Pay Helper</b> with{" "}
+            <code>Input: Transaction</code>.
           </p>
         </div>
         <div className="card tight">
-          <b>3. Gmail Bank Alert Sync</b>
+          <b>3. DuitNow Screenshot Share Sheet</b>
           <p className="small" style={{ marginTop: 4 }}>
-            Paste <code>docs/GMAIL_APPS_SCRIPT.js</code> into Google Apps Script to forward online card &amp; subscription alerts to{" "}
-            <code>/api/webhook/email</code>.
+            Share any payment receipt screenshot → tap <b>DuitLog - DuitNow Screenshot</b>.
+          </p>
+        </div>
+        <div className="card tight">
+          <b>4. Siri / Voice Log</b>
+          <p className="small" style={{ marginTop: 4 }}>
+            Say &ldquo;Hey Siri, DuitLog Voice Log&rdquo; to dictate an expense anytime.
           </p>
         </div>
         <button className="btn alt" onClick={onCancel}>
@@ -363,13 +462,19 @@ export function Add({
 
   return (
     <div>
-      <button className="link" onClick={() => setMode("hub")}>
-        ‹ {mode === "confirm" ? "Discard" : "Back"}
+      <button className="link" onClick={goBack}>
+        ‹ {backLabel}
       </button>
       <h1 style={{ margin: "8px 0 4px" }}>{mode === "confirm" ? "Review & Confirm" : "Manual Entry"}</h1>
-      {mode === "confirm" && (
+      {mode === "confirm" && provider && (
         <div className="notice">
-          Extracted via <b>{provider}</b> — check amount, wallet &amp; category before saving.
+          {provider === "prefilled"
+            ? "Pre-filled draft — tweak anything below before saving."
+            : (
+              <>
+                Extracted via <b>{provider}</b> — check amount, wallet &amp; category before saving.
+              </>
+            )}
         </div>
       )}
       {error && <div className="error-box">{error}</div>}

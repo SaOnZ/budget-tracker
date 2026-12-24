@@ -3,9 +3,11 @@ import { api, ApiError } from "../api.ts";
 import {
   CATEGORIES,
   SOURCE_LABELS,
+  nowMY,
   parseRmToSen,
   type CategoryId,
   type Transaction,
+  type TransactionInput,
   type WalletDef,
   type WalletId,
 } from "../core.ts";
@@ -14,12 +16,14 @@ export function TransactionDetail({
   tx,
   wallets,
   onBack,
+  onDuplicate,
   onChanged,
   onToast,
 }: {
   tx: Transaction;
   wallets: WalletDef[];
   onBack: () => void;
+  onDuplicate: (draft: TransactionInput) => void;
   onChanged: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -30,6 +34,7 @@ export function TransactionDetail({
   const [txDate, setTxDate] = useState(tx.tx_date);
   const [txTime, setTxTime] = useState(tx.tx_time);
   const [note, setNote] = useState(tx.note);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -75,12 +80,31 @@ export function TransactionDetail({
     }
   }
 
+  function handleDuplicate() {
+    const my = nowMY();
+    onDuplicate({
+      tx_date: my.date,
+      tx_time: my.time,
+      amount_sen: parseRmToSen(amountRm) || tx.amount_sen,
+      wallet,
+      category,
+      merchant: merchant.trim() || tx.merchant,
+      note: note.trim(),
+      source: "manual",
+    });
+  }
+
   return (
     <div>
-      <button className="link" onClick={onBack}>
-        ‹ Home
-      </button>
-      <h1 style={{ margin: "8px 0 8px" }}>Edit Transaction</h1>
+      <div className="row" style={{ marginBottom: 6 }}>
+        <button className="link" onClick={onBack}>
+          ‹ Back
+        </button>
+        <button className="link" onClick={handleDuplicate}>
+          ⧉ Duplicate
+        </button>
+      </div>
+      <h1 style={{ margin: "2px 0 8px" }}>Edit Transaction</h1>
       {error && <div className="error-box">{error}</div>}
       <div className="card">
         <label htmlFor="e-amt" style={{ marginTop: 0 }}>
@@ -111,14 +135,20 @@ export function TransactionDetail({
             </button>
           ))}
         </div>
-        <label htmlFor="e-cat">Category</label>
-        <select id="e-cat" value={category} onChange={(e) => setCategory(e.target.value as CategoryId)}>
+        <label>Category</label>
+        <div className="cat-grid" role="group" aria-label="Category">
           {CATEGORIES.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.icon} {c.name}
-            </option>
+            <button
+              key={c.id}
+              type="button"
+              className={`cat-tile ${category === c.id ? "on" : ""}`}
+              onClick={() => setCategory(c.id)}
+            >
+              <span>{c.icon}</span>
+              {c.name.replace(" & ", "/").split(" ")[0]}
+            </button>
           ))}
-        </select>
+        </div>
         <div className="grid2">
           <div>
             <label htmlFor="e-date">Date</label>
@@ -143,12 +173,27 @@ export function TransactionDetail({
         </div>
       </div>
 
-      <button className="btn" disabled={busy} onClick={save}>
-        Save Changes
+      <button className="btn" disabled={busy} onClick={() => void save()}>
+        {busy ? "Saving…" : "Save Changes"}
       </button>
-      <button className="btn danger" disabled={busy} onClick={remove}>
-        Delete Transaction
-      </button>
+
+      {!confirmDelete ? (
+        <button className="btn danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
+          Delete Transaction
+        </button>
+      ) : (
+        <div className="confirm-inline">
+          <span>Delete permanently?</span>
+          <div className="row-start" style={{ gap: 6 }}>
+            <button className="btn ghost sm" onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </button>
+            <button className="btn danger sm" disabled={busy} onClick={() => void remove()}>
+              Yes, Delete
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

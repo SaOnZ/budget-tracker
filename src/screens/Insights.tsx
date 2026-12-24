@@ -3,30 +3,40 @@ import type { InsightsData } from "../api.ts";
 import { DailyBarChart, type DayPoint } from "../charts.tsx";
 import {
   CATEGORIES,
+  daysInMonth,
   formatMonthLabel,
   nowMY,
   rm,
+  shiftMonth,
   walletOf,
   type Transaction,
   type WalletDef,
 } from "../core.ts";
 
 export function Insights({
+  month,
   insights,
   wallets,
   transactions,
+  onChangeMonth,
+  onOpenTx,
 }: {
+  month: string;
   insights: InsightsData | null;
   wallets: WalletDef[];
   transactions: Transaction[];
+  onChangeMonth: (month: string) => void;
+  onOpenTx: (tx: Transaction) => void;
 }) {
   const [range, setRange] = useState<7 | 14>(7);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [openCat, setOpenCat] = useState<string | null>(null);
+  const my = nowMY();
+  const isCurrentMonth = month === my.month;
 
   const dayPoints = useMemo<DayPoint[]>(() => {
     if (!insights) return [];
-    const anchorDate = insights.month === nowMY().month ? nowMY().date : `${insights.month}-28`;
+    const anchorDate = insights.month === my.month ? my.date : `${insights.month}-${daysInMonth(insights.month)}`;
     const out: DayPoint[] = [];
     for (let i = range - 1; i >= 0; i--) {
       const d = new Date(`${anchorDate}T12:00:00Z`);
@@ -40,13 +50,25 @@ export function Insights({
       });
     }
     return out;
-  }, [insights, range]);
+  }, [insights, range, my.month, my.date]);
+
+  const elapsedDays = isCurrentMonth ? Math.max(1, Number(my.date.slice(8, 10))) : daysInMonth(month);
+  const largestSen = useMemo(
+    () => transactions.reduce((m, t) => Math.max(m, t.amount_sen), 0),
+    [transactions]
+  );
 
   if (!insights) {
-    return <div className="card sub">Loading insights…</div>;
+    return (
+      <div className="card empty-card">
+        <div className="spinner" />
+        <p className="small">Loading insights…</p>
+      </div>
+    );
   }
 
   const total = insights.total_sen || 1;
+  const avgPerDaySen = Math.round(insights.total_sen / elapsedDays);
   const activeWallets = wallets.filter((w) => (insights.by_wallet[w.id] ?? 0) > 0);
   const sortedCats = CATEGORIES.map((c) => ({ ...c, sen: insights.by_category[c.id] ?? 0 }))
     .filter((c) => c.sen > 0)
@@ -54,9 +76,57 @@ export function Insights({
 
   return (
     <div>
-      <div className="header" style={{ marginBottom: 8 }}>
-        <h1>Insights</h1>
-        <span className="tag src">{formatMonthLabel(insights.month)}</span>
+      <div className="header" style={{ marginBottom: 10 }}>
+        <div>
+          <div className="small" style={{ fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+            Insights
+          </div>
+          <div className="row-start" style={{ gap: 8 }}>
+            <h1>{formatMonthLabel(month)}</h1>
+            {!isCurrentMonth && (
+              <button className="today-pill" onClick={() => onChangeMonth(my.month)}>
+                Today
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="row-start" style={{ gap: 6 }}>
+          <button
+            className="icon-btn"
+            aria-label="Previous month"
+            onClick={() => {
+              setSelectedDay(null);
+              onChangeMonth(shiftMonth(month, -1));
+            }}
+          >
+            ‹
+          </button>
+          <button
+            className="icon-btn"
+            aria-label="Next month"
+            onClick={() => {
+              setSelectedDay(null);
+              onChangeMonth(shiftMonth(month, 1));
+            }}
+          >
+            ›
+          </button>
+        </div>
+      </div>
+
+      <div className="kpi-strip">
+        <div className="kpi">
+          <b className="num">{rm(avgPerDaySen)}</b>
+          <small>Avg / day</small>
+        </div>
+        <div className="kpi">
+          <b className="num">{rm(largestSen)}</b>
+          <small>Largest tx</small>
+        </div>
+        <div className="kpi">
+          <b className="num">{insights.tx_count}</b>
+          <small>Transactions</small>
+        </div>
       </div>
 
       <div className="card">
@@ -123,42 +193,44 @@ export function Insights({
         <DailyBarChart points={dayPoints} selectedIso={selectedDay} onSelect={setSelectedDay} />
       </div>
 
-      <h2>Category Breakdown</h2>
+      <h2>Category Breakdown (Tap to drill down)</h2>
       {sortedCats.length === 0 ? (
-        <div className="card sub">No categorized transactions yet.</div>
+        <div className="card sub" style={{ textAlign: "center" }}>
+          No categorized transactions yet.
+        </div>
       ) : (
         sortedCats.map((c) => {
           const pct = Math.round((c.sen / total) * 100);
           const isOpen = openCat === c.id;
           const items = isOpen ? transactions.filter((t) => t.category === c.id) : [];
           return (
-            <div
-              key={c.id}
-              className="card tight"
-              style={{ cursor: "pointer" }}
-              onClick={() => setOpenCat(isOpen ? null : c.id)}
-            >
-              <div className="row">
-                <span className="row-start">
-                  <span style={{ fontSize: 18 }}>{c.icon}</span>
-                  <b>{c.name}</b>
-                </span>
-                <span className="num">
-                  <b>{rm(c.sen)}</b> <span className="small">{pct}%</span>
-                </span>
-              </div>
-              <div className="bar">
-                <i style={{ width: `${pct}%`, background: c.color }} />
+            <div key={c.id} className="card tight">
+              <div
+                style={{ cursor: "pointer" }}
+                onClick={() => setOpenCat(isOpen ? null : c.id)}
+              >
+                <div className="row">
+                  <span className="row-start">
+                    <span style={{ fontSize: 18 }}>{c.icon}</span>
+                    <b>{c.name}</b>
+                  </span>
+                  <span className="num">
+                    <b>{rm(c.sen)}</b> <span className="small">{pct}% {isOpen ? "▴" : "▾"}</span>
+                  </span>
+                </div>
+                <div className="bar">
+                  <i style={{ width: `${pct}%`, background: c.color }} />
+                </div>
               </div>
               {isOpen && (
-                <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--line)" }}>
+                <div style={{ marginTop: 8, paddingTop: 6, borderTop: "1px solid var(--line)" }}>
                   {items.map((i) => (
-                    <div key={i.id} className="row small" style={{ margin: "4px 0" }}>
+                    <button key={i.id} className="tx-inline" onClick={() => onOpenTx(i)}>
                       <span>
-                        {i.merchant} • {walletOf(i.wallet, wallets).short}
+                        {i.merchant} • <span className="small">{walletOf(i.wallet, wallets).short}</span>
                       </span>
-                      <b className="num">{rm(i.amount_sen)}</b>
-                    </div>
+                      <b className="num">{rm(i.amount_sen)} ›</b>
+                    </button>
                   ))}
                 </div>
               )}
@@ -167,19 +239,27 @@ export function Insights({
         })
       )}
 
-      <h2>Past Months vs Limit</h2>
+      <h2>Past Months vs Limit (Tap to open)</h2>
       <div className="card tight">
         {insights.past_months.map((m) => {
           const pct = insights.budget_sen > 0 ? Math.round((m.total_sen / insights.budget_sen) * 100) : 0;
           return (
-            <div key={m.month} style={{ margin: "8px 0" }}>
+            <button
+              key={m.month}
+              className="tx-inline"
+              style={{ flexDirection: "column", alignItems: "stretch", padding: "8px 2px" }}
+              onClick={() => {
+                setSelectedDay(null);
+                onChangeMonth(m.month);
+              }}
+            >
               <div className="row" style={{ fontSize: 13 }}>
                 <b>{formatMonthLabel(m.month)}</b>
                 <span className={`num ${pct > 100 ? "status-warn" : "small"}`}>
-                  {rm(m.total_sen)} ({pct}%)
+                  {rm(m.total_sen)} ({pct}%) ›
                 </span>
               </div>
-              <div className="bar">
+              <div className="bar" style={{ width: "100%" }}>
                 <i
                   style={{
                     width: `${Math.min(100, pct)}%`,
@@ -187,7 +267,7 @@ export function Insights({
                   }}
                 />
               </div>
-            </div>
+            </button>
           );
         })}
       </div>

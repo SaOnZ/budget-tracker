@@ -1,8 +1,8 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import { api, ApiError } from "../api.ts";
-import { catOf, formatMonthLabel, rm, walletOf, type TransactionInput, type WalletDef } from "../core.ts";
+import { catOf, rm, walletOf, type TransactionInput, type WalletDef } from "../core.ts";
 
-interface ChatMessage {
+export interface ChatMessage {
   role: "user" | "ai";
   text: string;
   provider?: string;
@@ -12,29 +12,36 @@ interface ChatMessage {
 export function AiChat({
   month,
   wallets,
+  messages,
+  onMessagesChange,
+  onClearChat,
   aiConfirmWrite,
+  onEditProposal,
   onSaved,
   onToast,
 }: {
   month: string;
   wallets: WalletDef[];
+  messages: ChatMessage[];
+  onMessagesChange: Dispatch<SetStateAction<ChatMessage[]>>;
+  onClearChat: () => void;
   aiConfirmWrite: boolean;
+  onEditProposal: (draft: TransactionInput) => void;
   onSaved: () => void;
   onToast: (msg: string) => void;
 }) {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      role: "ai",
-      text: `Hi! I'm connected to your ${formatMonthLabel(month)} spending summary (PII stripped before any cloud AI call). Ask about your spending or tell me an expense to log.`,
-    },
-  ]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages.length, busy]);
 
   async function send(text: string) {
     const clean = text.trim();
     if (!clean || busy) return;
-    setMessages((prev) => [...prev, { role: "user", text: clean }]);
+    onMessagesChange((prev) => [...prev, { role: "user", text: clean }]);
     setInput("");
     setBusy(true);
     try {
@@ -43,12 +50,12 @@ export function AiChat({
         await api.createTx(res.proposal);
         onSaved();
         onToast(`AI saved ${rm(res.proposal.amount_sen)}`);
-        setMessages((prev) => [
+        onMessagesChange((prev) => [
           ...prev,
           { role: "ai", text: res.reply, provider: res.provider, proposal: { ...res.proposal!, status: "saved" } },
         ]);
       } else {
-        setMessages((prev) => [
+        onMessagesChange((prev) => [
           ...prev,
           {
             role: "ai",
@@ -59,7 +66,7 @@ export function AiChat({
         ]);
       }
     } catch (err) {
-      setMessages((prev) => [
+      onMessagesChange((prev) => [
         ...prev,
         { role: "ai", text: err instanceof ApiError ? err.message : "AI is unavailable right now." },
       ]);
@@ -73,7 +80,7 @@ export function AiChat({
     if (!msg?.proposal || msg.proposal.status !== "pending") return;
     try {
       await api.createTx(msg.proposal);
-      setMessages((prev) =>
+      onMessagesChange((prev) =>
         prev.map((m, i) => (i === idx && m.proposal ? { ...m, proposal: { ...m.proposal, status: "saved" } } : m))
       );
       onSaved();
@@ -84,7 +91,7 @@ export function AiChat({
   }
 
   function cancelProposal(idx: number) {
-    setMessages((prev) =>
+    onMessagesChange((prev) =>
       prev.map((m, i) => (i === idx && m.proposal ? { ...m, proposal: { ...m.proposal, status: "cancelled" } } : m))
     );
   }
@@ -98,13 +105,20 @@ export function AiChat({
     <div>
       <div className="header" style={{ marginBottom: 4 }}>
         <h1>AI Assistant</h1>
-        <span className="tag src">{aiConfirmWrite ? "Confirm Writes" : "Auto Write"}</span>
+        <div className="row-start" style={{ gap: 8 }}>
+          <span className="tag src">{aiConfirmWrite ? "Confirm Writes" : "Auto Write"}</span>
+          {messages.length > 1 && (
+            <button className="link" style={{ fontSize: 12 }} onClick={onClearChat}>
+              Clear
+            </button>
+          )}
+        </div>
       </div>
       <p className="small" style={{ marginBottom: 8 }}>
         No raw SQL &amp; no bank numbers are ever sent to AI providers.
       </p>
 
-      <div className="chips" style={{ marginBottom: 6 }}>
+      <div className="scroll-chips" style={{ marginBottom: 4 }}>
         {[
           "How much on Food & Drinks this month?",
           "Which wallet do I spend most from?",
@@ -121,7 +135,11 @@ export function AiChat({
         {messages.map((m, i) => (
           <div key={i} className={`bubble ${m.role}`}>
             <div>{m.text}</div>
-            {m.provider && <div className="small" style={{ marginTop: 4, opacity: 0.75 }}>via {m.provider}</div>}
+            {m.provider && (
+              <div className="small" style={{ marginTop: 4, opacity: 0.75 }}>
+                via {m.provider}
+              </div>
+            )}
             {m.proposal && (
               <div className="proposal">
                 <div className="proposal-head">
@@ -139,11 +157,18 @@ export function AiChat({
                   {walletOf(m.proposal.wallet, wallets).name} • {m.proposal.tx_date}
                 </div>
                 {m.proposal.status === "pending" && (
-                  <div className="row" style={{ marginTop: 8 }}>
+                  <div className="row" style={{ marginTop: 8, gap: 6 }}>
                     <button className="btn sm" style={{ flex: 1 }} onClick={() => void confirmProposal(i)}>
-                      Confirm &amp; Save
+                      Save
                     </button>
-                    <button className="btn ghost sm" style={{ flex: 1 }} onClick={() => cancelProposal(i)}>
+                    <button
+                      className="btn alt sm"
+                      style={{ flex: 1 }}
+                      onClick={() => onEditProposal(m.proposal!)}
+                    >
+                      Edit
+                    </button>
+                    <button className="btn ghost sm" onClick={() => cancelProposal(i)}>
                       Cancel
                     </button>
                   </div>
@@ -153,9 +178,10 @@ export function AiChat({
           </div>
         ))}
         {busy && <div className="bubble ai small">Thinking…</div>}
+        <div ref={endRef} />
       </div>
 
-      <form className="chat-form" onSubmit={onSubmit}>
+      <form className="chat-dock" onSubmit={onSubmit}>
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}

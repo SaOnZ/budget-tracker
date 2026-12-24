@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, type InsightsData, type SettingsData } from "./api.ts";
-import { WALLETS, nowMY, type Transaction, type WalletDef } from "./core.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, api, type InsightsData, type SettingsData } from "./api.ts";
+import { WALLETS, formatMonthLabel, nowMY, type Transaction, type TransactionInput, type WalletDef } from "./core.ts";
 import { Add } from "./screens/Add.tsx";
-import { AiChat } from "./screens/AiChat.tsx";
+import { AiChat, type ChatMessage } from "./screens/AiChat.tsx";
 import { Home } from "./screens/Home.tsx";
 import { Insights } from "./screens/Insights.tsx";
 import { Login } from "./screens/Login.tsx";
@@ -11,13 +11,20 @@ import { TransactionDetail } from "./screens/TransactionDetail.tsx";
 
 type Tab = "home" | "insights" | "ai" | "setup";
 
+const welcomeMessage = (m: string): ChatMessage => ({
+  role: "ai",
+  text: `Hi! I'm connected to your ${formatMonthLabel(m)} spending summary (PII stripped before any cloud AI call). Ask about your spending or tell me an expense to log.`,
+});
+
 export function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authed, setAuthed] = useState(false);
   const [hasPasskeys, setHasPasskeys] = useState(false);
+  const [loginNotice, setLoginNotice] = useState("");
 
   const [tab, setTab] = useState<Tab>("home");
-  const [addMode, setAddMode] = useState<"hub" | "receipt" | "text" | "manual" | null>(null);
+  const [addMode, setAddMode] = useState<"hub" | "receipt" | "text" | "manual" | "confirm" | null>(null);
+  const [draftOverride, setDraftOverride] = useState<TransactionInput | null>(null);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
 
   const [month, setMonth] = useState(() => nowMY().month);
@@ -28,25 +35,55 @@ export function App() {
     monthly_budget_sen: 250000,
     ai_confirm_write: true,
   });
+
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
   const [toast, setToast] = useState<string | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => [welcomeMessage(nowMY().month)]);
+
+  const lastSyncRef = useRef(0);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2600);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2600);
   }, []);
 
-  const loadData = useCallback(async (targetMonth: string) => {
-    const [wList, txs, ins, set] = await Promise.all([
-      api.listWallets(),
-      api.listTx(targetMonth),
-      api.insights(targetMonth),
-      api.getSettings(),
-    ]);
-    setWallets(wList);
-    setTransactions(txs);
-    setInsights(ins);
-    setSettings(set);
-  }, []);
+  const loadData = useCallback(
+    async (targetMonth: string, opts: { silent?: boolean } = {}) => {
+      if (!opts.silent) setLoading(true);
+      setLoadError("");
+      try {
+        const [wList, txs, ins, set] = await Promise.all([
+          api.listWallets(),
+          api.listTx(targetMonth),
+          api.insights(targetMonth),
+          api.getSettings(),
+        ]);
+        setWallets(wList);
+        setTransactions(txs);
+        setInsights(ins);
+        setSettings(set);
+        lastSyncRef.current = Date.now();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setAuthed(false);
+          setTransactions([]);
+          setInsights(null);
+          setLoginNotice("Session expired. Please sign in again.");
+          return;
+        }
+        const msg = err instanceof ApiError ? err.message : "Could not sync data. Check your connection.";
+        setLoadError(msg);
+        if (!opts.silent) showToast(msg);
+      } finally {
+        if (!opts.silent) setLoading(false);
+      }
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     api
@@ -60,10 +97,42 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const onOnline = () => {
+      setOnline(true);
+      if (authed) void loadData(month, { silent: true });
+    };
+    const onOffline = () => setOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [authed, month, loadData]);
+
+  // Auto-refresh when returning to the app after Apple Pay / Bank Notification auto-logging
+  useEffect(() => {
+    if (!authed) return;
+    const maybeSync = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastSyncRef.current > 3000) {
+        void loadData(month, { silent: true });
+      }
+    };
+    document.addEventListener("visibilitychange", maybeSync);
+    window.addEventListener("focus", maybeSync);
+    return () => {
+      document.removeEventListener("visibilitychange", maybeSync);
+      window.removeEventListener("focus", maybeSync);
+    };
+  }, [authed, month, loadData]);
+
+  useEffect(() => {
     if (authed) {
-      void loadData(month).catch((err) => showToast(err.message ?? "Failed to load data"));
+      void loadData(month);
     }
-  }, [authed, month, loadData, showToast]);
+  }, [authed, month, loadData]);
+
+  const navigateTop = () => window.scrollTo({ top: 0, behavior: "auto" });
 
   async function handleLogout() {
     try {
@@ -73,7 +142,26 @@ export function App() {
       setTransactions([]);
       setInsights(null);
       setTab("home");
+      setAddMode(null);
+      setDraftOverride(null);
+      setEditingTx(null);
+      setLoginNotice("");
+      setChatMessages([welcomeMessage(nowMY().month)]);
     }
+  }
+
+  function openAdd(mode: "hub" | "receipt" | "text" | "manual" | "confirm" = "hub", draft: TransactionInput | null = null) {
+    setEditingTx(null);
+    setDraftOverride(draft);
+    setAddMode(mode);
+    navigateTop();
+  }
+
+  function openTx(tx: Transaction) {
+    setAddMode(null);
+    setDraftOverride(null);
+    setEditingTx(tx);
+    navigateTop();
   }
 
   if (!authReady) {
@@ -89,9 +177,10 @@ export function App() {
     return (
       <Login
         hasPasskeys={hasPasskeys}
+        notice={loginNotice}
         onLoggedIn={() => {
+          setLoginNotice("");
           setAuthed(true);
-          void loadData(month);
         }}
       />
     );
@@ -103,10 +192,17 @@ export function App() {
       <TransactionDetail
         tx={editingTx}
         wallets={wallets}
-        onBack={() => setEditingTx(null)}
+        onBack={() => {
+          setEditingTx(null);
+          navigateTop();
+        }}
+        onDuplicate={(draft) => {
+          openAdd("confirm", draft);
+        }}
         onChanged={() => {
           setEditingTx(null);
           void loadData(month);
+          navigateTop();
         }}
         onToast={showToast}
       />
@@ -115,14 +211,23 @@ export function App() {
     content = (
       <Add
         initialMode={addMode}
+        initialDraft={draftOverride}
         wallets={wallets}
-        onCancel={() => setAddMode(null)}
-        onSaved={(txDate) => {
-          const savedMonth = txDate.slice(0, 7);
+        onCancel={() => {
           setAddMode(null);
-          setTab("home");
+          setDraftOverride(null);
+          navigateTop();
+        }}
+        onSaved={(txDate, keepOpen) => {
+          const savedMonth = txDate.slice(0, 7);
           if (savedMonth !== month) setMonth(savedMonth);
           else void loadData(month);
+          if (!keepOpen) {
+            setAddMode(null);
+            setDraftOverride(null);
+            setTab("home");
+            navigateTop();
+          }
         }}
         onToast={showToast}
       />
@@ -134,20 +239,38 @@ export function App() {
         budgetSen={settings.monthly_budget_sen}
         wallets={wallets}
         transactions={transactions}
+        loading={loading}
+        onRefresh={() => void loadData(month)}
         onChangeMonth={setMonth}
-        onAdd={(mode = "hub") => setAddMode(mode)}
-        onOpenTx={(tx) => setEditingTx(tx)}
-        onManageWallets={() => setTab("setup")}
+        onAdd={(mode = "hub") => openAdd(mode)}
+        onOpenTx={openTx}
+        onManageWallets={() => {
+          setTab("setup");
+          navigateTop();
+        }}
       />
     );
   } else if (tab === "insights") {
-    content = <Insights insights={insights} wallets={wallets} transactions={transactions} />;
+    content = (
+      <Insights
+        month={month}
+        insights={insights}
+        wallets={wallets}
+        transactions={transactions}
+        onChangeMonth={setMonth}
+        onOpenTx={openTx}
+      />
+    );
   } else if (tab === "ai") {
     content = (
       <AiChat
         month={month}
         wallets={wallets}
+        messages={chatMessages}
+        onMessagesChange={setChatMessages}
+        onClearChat={() => setChatMessages([welcomeMessage(month)])}
         aiConfirmWrite={settings.ai_confirm_write}
+        onEditProposal={(draft) => openAdd("confirm", draft)}
         onSaved={() => void loadData(month)}
         onToast={showToast}
       />
@@ -172,7 +295,23 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <main className="content">{content}</main>
+      {loading && <div className="top-progress" aria-label="Syncing" />}
+      <main className={`content ${tab === "ai" && !addMode && !editingTx ? "chat-screen" : ""}`}>
+        {!online && (
+          <div className="status-banner offline">
+            <span>📡 You&apos;re offline — showing cached view</span>
+          </div>
+        )}
+        {online && loadError && (
+          <div className="status-banner error">
+            <span>{loadError}</span>
+            <button className="btn sm" onClick={() => void loadData(month)}>
+              Retry
+            </button>
+          </div>
+        )}
+        {content}
+      </main>
       <nav className="bottom-nav" aria-label="Primary">
         {(
           [
@@ -185,10 +324,13 @@ export function App() {
           <button
             key={id}
             className={navTab === id ? "on" : ""}
+            aria-current={navTab === id ? "page" : undefined}
             onClick={() => {
               setAddMode(null);
+              setDraftOverride(null);
               setEditingTx(null);
               setTab(id);
+              navigateTop();
             }}
           >
             <span>{ico}</span>
@@ -196,7 +338,11 @@ export function App() {
           </button>
         ))}
       </nav>
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div className="toast" role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }
