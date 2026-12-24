@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type TouchEvent } from "react";
 import type { InsightsData } from "../api.ts";
 import { DailyBarChart, type DayPoint } from "../charts.tsx";
 import {
@@ -15,6 +15,7 @@ import {
   type Transaction,
   type WalletDef,
 } from "../core.ts";
+import { AnimatedRm } from "../motion.tsx";
 
 export function Insights({
   month,
@@ -39,8 +40,22 @@ export function Insights({
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [openCat, setOpenCat] = useState<string | null>(null);
   const [capInput, setCapInput] = useState("");
+  const touchXRef = useRef<number | null>(null);
   const my = nowMY();
   const isCurrentMonth = month === my.month;
+
+  function onSwipeStart(e: TouchEvent) {
+    touchXRef.current = e.touches[0].clientX;
+  }
+  function onSwipeEnd(e: TouchEvent) {
+    if (touchXRef.current === null) return;
+    const dx = e.changedTouches[0].clientX - touchXRef.current;
+    touchXRef.current = null;
+    if (Math.abs(dx) > 54) {
+      setSelectedDay(null);
+      onChangeMonth(shiftMonth(month, dx < 0 ? 1 : -1));
+    }
+  }
 
   const dayPoints = useMemo<DayPoint[]>(() => {
     if (!insights) return [];
@@ -122,13 +137,13 @@ export function Insights({
         </div>
       </div>
 
-      <div className="kpi-strip">
+      <div className="kpi-strip" onTouchStart={onSwipeStart} onTouchEnd={onSwipeEnd}>
         <div className="kpi">
-          <b className="num">{rm(avgPerDaySen)}</b>
+          <b className="num"><AnimatedRm sen={avgPerDaySen} /></b>
           <small>Avg / day</small>
         </div>
         <div className="kpi">
-          <b className="num">{rm(largestSen)}</b>
+          <b className="num"><AnimatedRm sen={largestSen} /></b>
           <small>Largest tx</small>
         </div>
         <div className="kpi">
@@ -177,7 +192,14 @@ export function Insights({
       <div className="card">
         <div className="row" style={{ marginBottom: 6 }}>
           <b>Daily Spending</b>
-          <div className="seg" style={{ width: 112 }}>
+          <div className="seg-slide" style={{ gridTemplateColumns: "1fr 1fr", width: 110 }}>
+            <div
+              className="seg-thumb"
+              style={{
+                width: "calc((100% - 6px) / 2)",
+                transform: `translateX(${range === 14 ? 100 : 0}%)`,
+              }}
+            />
             <button
               className={range === 7 ? "on" : ""}
               onClick={() => {

@@ -11,6 +11,7 @@ import {
   type TransactionInput,
   type WalletDef,
 } from "./core.ts";
+import { BottomSheet } from "./motion.tsx";
 import { flushOfflineQueue, getOfflineQueue } from "./offline.ts";
 import { Add } from "./screens/Add.tsx";
 import { AiChat, type ChatMessage } from "./screens/AiChat.tsx";
@@ -21,6 +22,13 @@ import { Setup } from "./screens/Setup.tsx";
 import { TransactionDetail } from "./screens/TransactionDetail.tsx";
 
 type Tab = "home" | "insights" | "ai" | "setup";
+const TAB_ORDER: Tab[] = ["home", "insights", "ai", "setup"];
+
+interface ToastState {
+  msg: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
 
 const welcomeMessage = (m: string): ChatMessage => ({
   role: "ai",
@@ -34,6 +42,7 @@ export function App() {
   const [loginNotice, setLoginNotice] = useState("");
 
   const [tab, setTab] = useState<Tab>("home");
+  const [tabDir, setTabDir] = useState<"left" | "right" | "up">("up");
   const [addMode, setAddMode] = useState<"hub" | "receipt" | "text" | "manual" | "confirm" | null>(null);
   const [draftOverride, setDraftOverride] = useState<TransactionInput | null>(null);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
@@ -54,17 +63,21 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => [welcomeMessage(nowMY().month)]);
 
   const lastSyncRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDeletesRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 2600);
-  }, []);
+  const showToast = useCallback(
+    (msg: string, opts?: { actionLabel?: string; onAction?: () => void; duration?: number }) => {
+      setToast({ msg, actionLabel: opts?.actionLabel, onAction: opts?.onAction });
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => setToast(null), opts?.duration ?? 2600);
+    },
+    []
+  );
 
   const loadData = useCallback(
     async (targetMonth: string, opts: { silent?: boolean } = {}) => {
@@ -81,7 +94,9 @@ export function App() {
           api.listRecurring(),
         ]);
         setWallets(wList);
-        setTransactions(txs);
+        // Hide any transactions currently in the Undo grace window
+        const pendingIds = pendingDeletesRef.current;
+        setTransactions(pendingIds.size ? txs.filter((t) => !pendingIds.has(t.id)) : txs);
         setInsights(ins);
         setSettings(set);
         setRules(rList);
@@ -144,7 +159,6 @@ export function App() {
     };
   }, [authed, month, loadData, syncOfflineQueue]);
 
-  // Auto-refresh when returning to the app after Apple Pay / Bank Notification auto-logging
   useEffect(() => {
     if (!authed) return;
     const maybeSync = () => {
@@ -166,7 +180,17 @@ export function App() {
     }
   }, [authed, month, loadData]);
 
-  const navigateTop = () => window.scrollTo({ top: 0, behavior: "auto" });
+  const switchTab = (next: Tab) => {
+    if (next === tab) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    const prevIdx = TAB_ORDER.indexOf(tab);
+    const nextIdx = TAB_ORDER.indexOf(next);
+    setTabDir(nextIdx > prevIdx ? "right" : "left");
+    setTab(next);
+    window.scrollTo({ top: 0, behavior: "auto" });
+  };
 
   async function handleLogout() {
     try {
@@ -184,18 +208,66 @@ export function App() {
     }
   }
 
-  function openAdd(mode: "hub" | "receipt" | "text" | "manual" | "confirm" = "hub", draft: TransactionInput | null = null) {
+  function openAdd(
+    mode: "hub" | "receipt" | "text" | "manual" | "confirm" = "manual",
+    draft: TransactionInput | null = null
+  ) {
     setEditingTx(null);
     setDraftOverride(draft);
     setAddMode(mode);
-    navigateTop();
   }
 
   function openTx(tx: Transaction) {
     setAddMode(null);
     setDraftOverride(null);
     setEditingTx(tx);
-    navigateTop();
+  }
+
+  function handleSwipeDelete(tx: Transaction) {
+    // Optimistically remove from list and commit D1 deletion after 4.5s unless user taps Undo
+    setTransactions((prev) => prev.filter((item) => item.id !== tx.id));
+    const timer = setTimeout(() => {
+      pendingDeletesRef.current.delete(tx.id);
+      void api
+        .deleteTx(tx.id)
+        .then(() => loadData(month, { silent: true }))
+        .catch(() => {
+          showToast("Delete failed — restored item");
+          void loadData(month, { silent: true });
+        });
+    }, 4500);
+    pendingDeletesRef.current.set(tx.id, timer);
+
+    showToast(`Deleted ${tx.merchant}`, {
+      actionLabel: "Undo",
+      duration: 4500,
+      onAction: () => {
+        const pending = pendingDeletesRef.current.get(tx.id);
+        if (pending) {
+          clearTimeout(pending);
+          pendingDeletesRef.current.delete(tx.id);
+          setTransactions((prev) =>
+            [...prev, tx].sort((a, b) => (b.tx_date + b.tx_time).localeCompare(a.tx_date + a.tx_time))
+          );
+          setToast(null);
+        }
+      },
+    });
+  }
+
+  function handleDuplicateFromTx(tx: Transaction) {
+    const my = nowMY();
+    openAdd("confirm", {
+      tx_date: my.date,
+      tx_time: my.time,
+      amount_sen: tx.amount_sen,
+      reimbursed_sen: 0,
+      wallet: tx.wallet,
+      category: tx.category,
+      merchant: tx.merchant,
+      note: tx.note,
+      source: "manual",
+    });
   }
 
   if (!authReady) {
@@ -220,140 +292,12 @@ export function App() {
     );
   }
 
-  let content = null;
-  if (editingTx) {
-    content = (
-      <TransactionDetail
-        tx={editingTx}
-        wallets={wallets}
-        onBack={() => {
-          setEditingTx(null);
-          navigateTop();
-        }}
-        onDuplicate={(draft) => {
-          openAdd("confirm", draft);
-        }}
-        onChanged={() => {
-          setEditingTx(null);
-          void loadData(month);
-          navigateTop();
-        }}
-        onToast={showToast}
-      />
-    );
-  } else if (addMode) {
-    content = (
-      <Add
-        initialMode={addMode}
-        initialDraft={draftOverride}
-        wallets={wallets}
-        onCancel={() => {
-          setAddMode(null);
-          setDraftOverride(null);
-          navigateTop();
-        }}
-        onSaved={(txDate, keepOpen) => {
-          setOfflineCount(getOfflineQueue().length);
-          const savedMonth = txDate.slice(0, 7);
-          if (savedMonth !== month) setMonth(savedMonth);
-          else if (online) void loadData(month);
-          if (!keepOpen) {
-            setAddMode(null);
-            setDraftOverride(null);
-            setTab("home");
-            navigateTop();
-          }
-        }}
-        onToast={showToast}
-      />
-    );
-  } else if (tab === "home") {
-    content = (
-      <Home
-        month={month}
-        budgetSen={settings.monthly_budget_sen}
-        wallets={wallets}
-        transactions={transactions}
-        categoryBudgets={categoryBudgets}
-        recurringBills={recurringBills}
-        loading={loading}
-        onRefresh={() => void loadData(month)}
-        onChangeMonth={setMonth}
-        onAdd={(mode = "hub") => openAdd(mode)}
-        onOpenTx={openTx}
-        onPayBill={async (id) => {
-          try {
-            await api.payRecurring(id, month);
-            showToast("Bill marked paid & logged!");
-            void loadData(month);
-          } catch (err) {
-            showToast(err instanceof ApiError ? err.message : "Could not mark bill paid");
-          }
-        }}
-        onManageWallets={() => {
-          setTab("setup");
-          navigateTop();
-        }}
-      />
-    );
-  } else if (tab === "insights") {
-    content = (
-      <Insights
-        month={month}
-        insights={insights}
-        wallets={wallets}
-        transactions={transactions}
-        categoryBudgets={categoryBudgets}
-        onSaveCategoryBudget={async (cat, limitSen) => {
-          const updated = await api.setCategoryBudget(cat, limitSen);
-          setCategoryBudgets(updated);
-          showToast(limitSen === 0 ? "Category cap cleared" : "Category cap saved");
-        }}
-        onChangeMonth={setMonth}
-        onOpenTx={openTx}
-      />
-    );
-  } else if (tab === "ai") {
-    content = (
-      <AiChat
-        month={month}
-        wallets={wallets}
-        messages={chatMessages}
-        onMessagesChange={setChatMessages}
-        onClearChat={() => setChatMessages([welcomeMessage(month)])}
-        aiConfirmWrite={settings.ai_confirm_write}
-        onEditProposal={(draft) => openAdd("confirm", draft)}
-        onSaved={() => void loadData(month)}
-        onToast={showToast}
-      />
-    );
-  } else {
-    content = (
-      <Setup
-        settings={settings}
-        wallets={wallets}
-        rules={rules}
-        categoryBudgets={categoryBudgets}
-        recurringBills={recurringBills}
-        month={month}
-        onSettingsChanged={(s) => {
-          setSettings(s);
-          void loadData(month);
-        }}
-        onWalletsChanged={() => void loadData(month)}
-        onDataChanged={() => void loadData(month)}
-        onLogout={() => void handleLogout()}
-        onToast={showToast}
-      />
-    );
-  }
-
-  const navTab: Tab = addMode || editingTx ? "home" : tab;
+  const tabIndex = TAB_ORDER.indexOf(tab);
 
   return (
     <div className="app-shell">
       {loading && <div className="top-progress" aria-label="Syncing" />}
-      <main className={`content ${tab === "ai" && !addMode && !editingTx ? "chat-screen" : ""}`}>
+      <main className={`content ${tab === "ai" ? "chat-screen" : ""}`}>
         {!online && (
           <div className="status-banner offline">
             <span>📡 Offline{offlineCount > 0 ? ` • ${offlineCount} queued to sync` : " — cached view"}</span>
@@ -375,37 +319,191 @@ export function App() {
             </button>
           </div>
         )}
-        {content}
+
+        <div key={tab} className={`tab-stage dir-${tabDir}`}>
+          {tab === "home" && (
+            <Home
+              month={month}
+              budgetSen={settings.monthly_budget_sen}
+              wallets={wallets}
+              transactions={transactions}
+              categoryBudgets={categoryBudgets}
+              recurringBills={recurringBills}
+              loading={loading}
+              onRefresh={() => void loadData(month)}
+              onChangeMonth={setMonth}
+              onAdd={(mode = "manual") => openAdd(mode)}
+              onOpenTx={openTx}
+              onDuplicateTx={handleDuplicateFromTx}
+              onDeleteTx={handleSwipeDelete}
+              onPayBill={async (id) => {
+                try {
+                  await api.payRecurring(id, month);
+                  showToast("Bill marked paid & logged!");
+                  void loadData(month);
+                } catch (err) {
+                  showToast(err instanceof ApiError ? err.message : "Could not mark bill paid");
+                }
+              }}
+              onManageWallets={() => switchTab("setup")}
+            />
+          )}
+          {tab === "insights" && (
+            <Insights
+              month={month}
+              insights={insights}
+              wallets={wallets}
+              transactions={transactions}
+              categoryBudgets={categoryBudgets}
+              onSaveCategoryBudget={async (cat, limitSen) => {
+                const updated = await api.setCategoryBudget(cat, limitSen);
+                setCategoryBudgets(updated);
+                showToast(limitSen === 0 ? "Category cap cleared" : "Category cap saved");
+              }}
+              onChangeMonth={setMonth}
+              onOpenTx={openTx}
+            />
+          )}
+          {tab === "ai" && (
+            <AiChat
+              month={month}
+              wallets={wallets}
+              messages={chatMessages}
+              onMessagesChange={setChatMessages}
+              onClearChat={() => setChatMessages([welcomeMessage(month)])}
+              aiConfirmWrite={settings.ai_confirm_write}
+              onEditProposal={(draft) => openAdd("confirm", draft)}
+              onSaved={() => void loadData(month)}
+              onToast={showToast}
+            />
+          )}
+          {tab === "setup" && (
+            <Setup
+              settings={settings}
+              wallets={wallets}
+              rules={rules}
+              categoryBudgets={categoryBudgets}
+              recurringBills={recurringBills}
+              month={month}
+              onSettingsChanged={(s) => {
+                setSettings(s);
+                void loadData(month);
+              }}
+              onWalletsChanged={() => void loadData(month)}
+              onDataChanged={() => void loadData(month)}
+              onLogout={() => void handleLogout()}
+              onToast={showToast}
+            />
+          )}
+        </div>
       </main>
-      <nav className="bottom-nav" aria-label="Primary">
-        {(
-          [
-            ["home", "🏠", "Home"],
-            ["insights", "📊", "Insights"],
-            ["ai", "✨", "AI"],
-            ["setup", "⚙️", "Setup"],
-          ] as Array<[Tab, string, string]>
-        ).map(([id, ico, label]) => (
-          <button
-            key={id}
-            className={navTab === id ? "on" : ""}
-            aria-current={navTab === id ? "page" : undefined}
-            onClick={() => {
+
+      {/* Interactive slide-up Add sheet */}
+      <BottomSheet
+        open={Boolean(addMode)}
+        title={addMode === "confirm" ? "Review & Confirm" : "Log Spending"}
+        onClose={() => {
+          setAddMode(null);
+          setDraftOverride(null);
+        }}
+      >
+        {addMode && (
+          <Add
+            initialMode={addMode === "hub" ? "manual" : addMode}
+            initialDraft={draftOverride}
+            wallets={wallets}
+            inSheet
+            onCancel={() => {
               setAddMode(null);
               setDraftOverride(null);
-              setEditingTx(null);
-              setTab(id);
-              navigateTop();
             }}
-          >
-            <span>{ico}</span>
-            {label}
-          </button>
-        ))}
+            onSaved={(txDate, keepOpen) => {
+              setOfflineCount(getOfflineQueue().length);
+              const savedMonth = txDate.slice(0, 7);
+              if (savedMonth !== month) setMonth(savedMonth);
+              else if (online) void loadData(month);
+              if (!keepOpen) {
+                setAddMode(null);
+                setDraftOverride(null);
+              }
+            }}
+            onToast={showToast}
+          />
+        )}
+      </BottomSheet>
+
+      {/* Interactive slide-up Edit Transaction sheet */}
+      <BottomSheet
+        open={Boolean(editingTx)}
+        title="Edit Transaction"
+        headerRight={
+          editingTx ? (
+            <button
+              type="button"
+              className="link"
+              style={{ fontSize: 13 }}
+              onClick={() => handleDuplicateFromTx(editingTx)}
+            >
+              ⧉ Duplicate
+            </button>
+          ) : null
+        }
+        onClose={() => setEditingTx(null)}
+      >
+        {editingTx && (
+          <TransactionDetail
+            tx={editingTx}
+            wallets={wallets}
+            inSheet
+            onBack={() => setEditingTx(null)}
+            onDuplicate={(draft) => openAdd("confirm", draft)}
+            onChanged={() => {
+              setEditingTx(null);
+              void loadData(month);
+            }}
+            onToast={showToast}
+          />
+        )}
+      </BottomSheet>
+
+      <nav
+        className="bottom-nav"
+        aria-label="Primary"
+        style={{ ["--tab-idx" as any]: tabIndex }}
+      >
+        <div className="nav-track">
+          <div className="nav-pill" aria-hidden="true">
+            <i />
+          </div>
+          {(
+            [
+              ["home", "🏠", "Home"],
+              ["insights", "📊", "Insights"],
+              ["ai", "✨", "AI"],
+              ["setup", "⚙️", "Setup"],
+            ] as Array<[Tab, string, string]>
+          ).map(([id, ico, label]) => (
+            <button
+              key={id}
+              className={tab === id ? "on" : ""}
+              aria-current={tab === id ? "page" : undefined}
+              onClick={() => switchTab(id)}
+            >
+              <span>{ico}</span>
+              {label}
+            </button>
+          ))}
+        </div>
       </nav>
+
       {toast && (
         <div className="toast" role="status" aria-live="polite">
-          {toast}
+          <span>{toast.msg}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button type="button" className="toast-action" onClick={toast.onAction}>
+              {toast.actionLabel}
+            </button>
+          )}
         </div>
       )}
     </div>

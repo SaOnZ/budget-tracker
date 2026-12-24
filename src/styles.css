@@ -1353,3 +1353,440 @@ main.content.chat-screen {
   font-size: 36px;
   margin-bottom: 6px;
 }
+
+/* === Fluid Native-Feel Motion, Sheets, Swipe & Micro-Interactions === */
+.btn,
+.pill-btn,
+.wcard,
+.cat-tile,
+.chip,
+.icon-btn,
+.fab,
+.tx,
+.method,
+.amt-presets button,
+.today-pill,
+.filter-toggle {
+  transition:
+    transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    opacity 0.16s ease;
+}
+
+.btn:active:not(:disabled),
+.pill-btn:active,
+.wcard:active,
+.cat-tile:active,
+.chip:active,
+.icon-btn:active,
+.fab:active,
+.amt-presets button:active,
+.today-pill:active,
+.filter-toggle:active {
+  transform: scale(0.955);
+}
+
+.tx:active {
+  transform: scale(0.985);
+}
+
+/* Gliding bottom nav indicator pill */
+nav.bottom-nav {
+  padding-top: 6px;
+}
+nav.bottom-nav .nav-track {
+  position: relative;
+  display: flex;
+  width: 100%;
+}
+nav.bottom-nav .nav-pill {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  width: 25%;
+  height: calc(100% - 4px);
+  pointer-events: none;
+  transform: translateX(calc(var(--tab-idx, 0) * 100%));
+  transition: transform 0.32s cubic-bezier(0.34, 1.32, 0.64, 1);
+  display: flex;
+  justify-content: center;
+}
+nav.bottom-nav .nav-pill i {
+  display: block;
+  width: 58px;
+  height: 100%;
+  border-radius: 14px;
+  background: var(--soft);
+  opacity: 0.85;
+}
+nav.bottom-nav button {
+  position: relative;
+  z-index: 1;
+}
+nav.bottom-nav button.on::before {
+  display: none;
+}
+nav.bottom-nav button span {
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+nav.bottom-nav button.on span {
+  transform: scale(1.12) translateY(-1px);
+}
+
+/* Directional tab stage transitions */
+.tab-stage.dir-right {
+  animation: stageFromRight 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.tab-stage.dir-left {
+  animation: stageFromLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.tab-stage.dir-up {
+  animation: stageUp 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes stageFromRight {
+  from { opacity: 0.35; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes stageFromLeft {
+  from { opacity: 0.35; transform: translateX(-18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes stageUp {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Animated chart & progress bars */
+.bar i,
+.stack i {
+  transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.chart-bar {
+  transition: y 0.28s cubic-bezier(0.22, 1, 0.36, 1), height 0.28s cubic-bezier(0.22, 1, 0.36, 1), fill 0.16s ease;
+}
+
+/* Rotating chevron on <details> */
+details summary::after {
+  content: "▸";
+  font-size: 12px;
+  color: var(--mute);
+  margin-left: 6px;
+  transition: transform 0.2s ease;
+}
+details[open] summary::after {
+  transform: rotate(90deg);
+}
+
+/* Sliding segmented control */
+.seg-slide {
+  position: relative;
+  display: grid;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 3px;
+}
+.seg-slide .seg-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  border-radius: 9px;
+  background: var(--card);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
+  transition: transform 0.26s cubic-bezier(0.34, 1.32, 0.64, 1);
+}
+@media (prefers-color-scheme: dark) {
+  .seg-slide .seg-thumb {
+    background: var(--acc);
+  }
+}
+.seg-slide button {
+  position: relative;
+  z-index: 1;
+  background: none;
+  border: 0;
+  color: var(--mute);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 7px 4px;
+  cursor: pointer;
+  border-radius: 9px;
+  white-space: nowrap;
+  transition: color 0.16s ease;
+}
+.seg-slide button.on {
+  color: var(--ink);
+}
+@media (prefers-color-scheme: dark) {
+  .seg-slide button.on {
+    color: #042f2e;
+  }
+}
+
+/* Interactive Bottom Sheet */
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  background: rgba(2, 6, 23, 0.45);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  animation: fadeIn 0.2s ease both;
+}
+.sheet-backdrop.closing {
+  animation: fadeOut 0.19s ease both;
+}
+.sheet {
+  width: 100%;
+  max-width: 460px;
+  max-height: 92dvh;
+  background: var(--bg);
+  border-radius: 24px 24px 0 0;
+  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: sheetUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.sheet.closing {
+  animation: sheetDown 0.19s cubic-bezier(0.4, 0, 1, 1) both;
+}
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fadeOut { from { opacity: 1; } to { opacity: 0; } }
+@keyframes sheetUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@keyframes sheetDown { from { transform: translateY(0); } to { transform: translateY(100%); } }
+
+.sheet-grab-area {
+  flex-shrink: 0;
+  padding: 8px 16px 6px;
+  touch-action: none;
+  cursor: grab;
+  background: var(--bg);
+}
+.sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--line);
+  margin: 0 auto 8px;
+}
+.sheet-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+.sheet-title {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.sheet-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--line);
+  color: var(--ink);
+  font-size: 20px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.sheet-body {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 16px calc(24px + env(safe-area-inset-bottom));
+}
+
+/* Swipeable Transaction Rows */
+.swipe-wrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  margin-bottom: 8px;
+}
+.swipe-wrap .tx {
+  margin-bottom: 0;
+  border-radius: 14px;
+}
+.swipe-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  width: 132px;
+}
+.swipe-btn {
+  flex: 1;
+  border: 0;
+  color: #fff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+}
+.swipe-btn span {
+  font-size: 16px;
+}
+.swipe-btn.dup {
+  background: #0f766e;
+}
+.swipe-btn.del {
+  background: #dc2626;
+}
+.swipe-fg {
+  position: relative;
+  z-index: 1;
+  touch-action: pan-y;
+}
+
+/* Pull-to-refresh pill */
+.ptr-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--acc);
+  overflow: hidden;
+  transition: height 0.2s ease, opacity 0.2s ease;
+}
+.ptr-spin {
+  display: inline-block;
+  animation: spin 0.75s linear infinite;
+}
+
+/* Big Fintech Amount Input */
+.big-amt-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--bg);
+  border: 1.5px solid var(--line);
+  border-radius: 16px;
+  padding: 10px 14px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.big-amt-wrap:focus-within {
+  border-color: var(--acc);
+  box-shadow: 0 0 0 3px var(--soft);
+}
+.big-amt-prefix {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--mute);
+}
+.big-amt-input {
+  border: 0 !important;
+  outline: 0 !important;
+  background: transparent !important;
+  font-size: 34px !important;
+  font-weight: 800 !important;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 0 !important;
+  width: 170px !important;
+  text-align: center;
+}
+
+/* Hero swipe hint */
+.hero-swipe-hint {
+  font-size: 10.5px;
+  opacity: 0.72;
+  margin-top: 8px;
+  letter-spacing: 0.03em;
+}
+
+/* Toast with optional Undo button */
+.toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  animation: toastPop 0.26s cubic-bezier(0.34, 1.4, 0.64, 1) both;
+}
+@keyframes toastPop {
+  from { opacity: 0; transform: translate(-50%, 16px) scale(0.94); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+.toast-action {
+  background: rgba(45, 212, 191, 0.2);
+  color: #5eead4;
+  border: 0;
+  border-radius: 99px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+/* Shimmer loading skeletons */
+.skel {
+  background: linear-gradient(90deg, var(--line) 25%, var(--bg) 50%, var(--line) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.25s ease-in-out infinite;
+  border-radius: 8px;
+}
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.skel-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px;
+  margin-bottom: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.skel-ico { width: 40px; height: 40px; border-radius: 12px; flex-shrink: 0; }
+.skel-lines { flex: 1; display: flex; flex-direction: column; gap: 6px; }
+.skel-l1 { height: 12px; width: 62%; }
+.skel-l2 { height: 10px; width: 40%; }
+.skel-amt { height: 14px; width: 58px; }
+
+/* Subtle staggered card entrance */
+.stagger-in {
+  animation: stageUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-stage,
+  .sheet,
+  .sheet-backdrop,
+  .toast,
+  .skel,
+  .stagger-in,
+  .ptr-spin {
+    animation: none !important;
+  }
+  .nav-pill,
+  .seg-thumb,
+  .bar i,
+  .stack i,
+  .chart-bar,
+  .swipe-fg {
+    transition: none !important;
+  }
+}

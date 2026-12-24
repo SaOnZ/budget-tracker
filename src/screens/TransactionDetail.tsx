@@ -17,6 +17,7 @@ import {
 export function TransactionDetail({
   tx,
   wallets,
+  inSheet = false,
   onBack,
   onDuplicate,
   onChanged,
@@ -24,6 +25,7 @@ export function TransactionDetail({
 }: {
   tx: Transaction;
   wallets: WalletDef[];
+  inSheet?: boolean;
   onBack: () => void;
   onDuplicate: (draft: TransactionInput) => void;
   onChanged: () => void;
@@ -115,30 +117,32 @@ export function TransactionDetail({
   }
 
   return (
-    <div>
-      <div className="row" style={{ marginBottom: 6 }}>
-        <button className="link" onClick={onBack}>
-          ‹ Back
-        </button>
-        <button className="link" onClick={handleDuplicate}>
-          ⧉ Duplicate
-        </button>
-      </div>
-      <h1 style={{ margin: "2px 0 8px" }}>Edit Transaction</h1>
+    <div className="stagger-in">
+      {!inSheet && (
+        <div className="row" style={{ marginBottom: 6 }}>
+          <button className="link" onClick={onBack}>
+            ‹ Back
+          </button>
+          <button className="link" onClick={handleDuplicate}>
+            ⧉ Duplicate
+          </button>
+        </div>
+      )}
       {error && <div className="error-box">{error}</div>}
       <div className="card">
-        <label htmlFor="e-amt" style={{ marginTop: 0 }}>
-          Total Amount Paid (RM)
-        </label>
-        <input
-          id="e-amt"
-          type="number"
-          step="0.01"
-          min="0.01"
-          inputMode="decimal"
-          value={amountRm}
-          onChange={(e) => setAmountRm(e.target.value)}
-        />
+        <div className="big-amt-wrap">
+          <span className="big-amt-prefix">RM</span>
+          <input
+            id="e-amt"
+            className="big-amt-input"
+            type="number"
+            step="0.01"
+            min="0.01"
+            inputMode="decimal"
+            value={amountRm}
+            onChange={(e) => setAmountRm(e.target.value)}
+          />
+        </div>
 
         <label htmlFor="e-reimb">Split / Reimbursed by Friends (RM)</label>
         <div className="row" style={{ gap: 6 }}>
