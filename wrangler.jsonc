@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "budget-tracker",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+      "database_id": "0cef514c-1f0b-4ebd-823e-4dc64aa00d27"
     }
   ],
   "ai": { "binding": "AI" },
