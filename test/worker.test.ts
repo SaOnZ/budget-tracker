@@ -238,8 +238,10 @@ describe("write-only webhooks & deduplication", () => {
     ).json();
     expect(r1.ok).toBe(true);
     expect(r1.duplicate).toBe(false);
+    expect(r1.saved).toBe(true);
+    expect(r1.summary).toContain("RM 22.50");
 
-    // Repeat within ±10 min -> deduplicated
+    // Repeat within ±10 min -> deduplicated, summary omitted so Shortcuts stays silent
     const r2: any = await (
       await req(
         "/api/webhook/apple-pay",
@@ -251,12 +253,44 @@ describe("write-only webhooks & deduplication", () => {
     ).json();
     expect(r2.ok).toBe(true);
     expect(r2.duplicate).toBe(true);
+    expect(r2.saved).toBe(false);
+    expect("summary" in r2).toBe(false);
     expect(r2.id).toBe(r1.id);
 
+    // Parses RM-prefixed amount and falls back to body.text
+    const r3: any = await (
+      await req(
+        "/api/webhook/apple-pay",
+        "POST",
+        { amount: "RM 18.50", merchant: "ZUS Coffee", card_or_pass: "MAE", timestamp: "2026-12-24T15:00:00+08:00" },
+        { authorization: `Bearer ${tok.token}` },
+        ""
+      )
+    ).json();
+    expect(r3.ok).toBe(true);
+    expect(r3.summary).toContain("RM 18.50");
+
+    const r4: any = await (
+      await req(
+        "/api/webhook/apple-pay",
+        "POST",
+        { text: "Paid RM 9.90 at Mamak using TNG", timestamp: "2026-12-24T16:00:00+08:00" },
+        { authorization: `Bearer ${tok.token}` },
+        ""
+      )
+    ).json();
+    expect(r4.ok).toBe(true);
+    expect(r4.summary).toContain("RM 9.90");
+
+    // Empty/invalid Apple Pay payload -> 400 and audited as apple_pay_ignored
+    const badRes = await req("/api/webhook/apple-pay", "POST", {}, { authorization: `Bearer ${tok.token}` }, "");
+    expect(badRes.status).toBe(400);
+    const auditLogs: any = await (await req("/api/audit")).json();
+    expect(auditLogs.some((a: any) => a.action === "apple_pay_ignored")).toBe(true);
+
     const list: any = await (await req("/api/transactions?month=2026-12")).json();
-    expect(list).toHaveLength(1);
-    expect(list[0].wallet).toBe("rhb");
-    expect(list[0].source).toBe("apple_pay");
+    expect(list).toHaveLength(3);
+    expect(list.some((t: any) => t.wallet === "rhb" && t.source === "apple_pay")).toBe(true);
 
     // Revoking token immediately blocks further writes
     expect((await req(`/api/tokens/${tok.id}`, "DELETE")).status).toBe(200);
@@ -281,7 +315,8 @@ describe("write-only webhooks & deduplication", () => {
         ""
       )
     ).json();
-    expect(promo).toMatchObject({ ok: true, ignored: true, saved: false, summary: "" });
+    expect(promo).toMatchObject({ ok: true, ignored: true, saved: false });
+    expect("summary" in promo).toBe(false);
 
     const auditAfterPromo: any = await (await req("/api/audit")).json();
     const ignoredLog = auditAfterPromo.find((a: any) => a.action === "notif_ignored");
@@ -316,7 +351,8 @@ describe("write-only webhooks & deduplication", () => {
         ""
       )
     ).json();
-    expect(incoming).toMatchObject({ ok: true, ignored: true, saved: false, summary: "" });
+    expect(incoming).toMatchObject({ ok: true, ignored: true, saved: false });
+    expect("summary" in incoming).toBe(false);
 
     // Real spending notification -> logged with source 'notification' and summary
     const real: any = await (
@@ -354,7 +390,8 @@ describe("write-only webhooks & deduplication", () => {
         ""
       )
     ).json();
-    expect(dup).toMatchObject({ ok: true, ignored: false, duplicate: true, saved: false, summary: "" });
+    expect(dup).toMatchObject({ ok: true, ignored: false, duplicate: true, saved: false });
+    expect("summary" in dup).toBe(false);
 
     // Apple Pay tap + RHB bank push alert within ±10 min -> deduplicated into 1 tx
     await req(
@@ -383,7 +420,8 @@ describe("write-only webhooks & deduplication", () => {
         ""
       )
     ).json();
-    expect(rhbNotif).toMatchObject({ ok: true, duplicate: true, saved: false, summary: "" });
+    expect(rhbNotif).toMatchObject({ ok: true, duplicate: true, saved: false });
+    expect("summary" in rhbNotif).toBe(false);
 
     const list: any = await (await req("/api/transactions?month=2026-12")).json();
     expect(list).toHaveLength(3);

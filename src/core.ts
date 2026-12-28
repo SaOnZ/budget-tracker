@@ -387,7 +387,7 @@ export function isLikelySpendingNotification(
   if (!hasAmount) return { ok: false, reason: "No RM amount" };
 
   const hasCompletedSpend =
-    /\b(paid|payment of|payment successful|spent|debited|deducted|charged|purchase of|transaction of|qr pay|duitnow qr)\b/i.test(
+    /\b(paid|payment of|payment successful|spent|debited|deducted|charged|purchase of|transaction of|qr pay|duitnow qr|used at|card transaction|debit card|credit card|retail purchase|pos purchase|contactless|wave|apple pay|approved|authorised|authorized|pembayaran|transaksi|bayaran|berjaya|dibelanjakan|ditolak)\b/i.test(
       cleaned
     );
   const isOtpOrAuth =
@@ -399,14 +399,14 @@ export function isLikelySpendingNotification(
   }
 
   const isHardPromo =
-    /\b(win up to|lucky draw|limited time|exclusive offer|campaign|discount up to|earn up to|promo code)\b/i.test(
+    /\b(win up to|lucky draw|limited time|exclusive offer|campaign|discount up to|earn up to|promo code|stand a chance|daily check-in|cardmatch|soundbox)\b/i.test(
       cleaned
     );
   if (isHardPromo) return { ok: false, reason: "Promotional alert" };
 
   // Allow completed payment alerts that mention points/rewards/cashback (e.g. TNG GOrewards)
   const isSoftPromo =
-    /\b(cashback|promo|promotion|voucher|reward|rewards|points|congratulations|enjoy up to)\b/i.test(
+    /\b(cashback|promo|promotion|voucher|reward|rewards|points|congratulations|enjoy up to|save rm|enjoy rm|get rm|min\.?\s*spend|minimum spend|claim your|apply now|subscribe now|sign up|free rm|rebate|per month)\b/i.test(
       cleaned
     );
   if (isSoftPromo && !hasCompletedSpend) return { ok: false, reason: "Promotional alert" };
