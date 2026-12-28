@@ -92,6 +92,8 @@ describe("PII stripping & Malaysian parsers", () => {
     expect(isLikelySpendingNotification("TNG eWallet: You paid RM12.50 to Restoran Ali. Earned 12 GOrewards points!").ok).toBe(true);
     expect(isLikelySpendingNotification("MAE: Payment of RM 18.00 successful! Earn cashback next time").ok).toBe(true);
     expect(isLikelySpendingNotification("Bank Islam: Payment of RM 98.00 successful").ok).toBe(true);
+    expect(isLikelySpendingNotification("RHB Debit Card ending 1234 used at ZUS COFFEE for RM 14.50 approved").ok).toBe(true);
+    expect(isLikelySpendingNotification("Pembayaran berjaya RM 32.00 di PETRONAS").ok).toBe(true);
 
     expect(isLikelySpendingNotification("Your OTP for RM 50.00 is 123456").ok).toBe(false);
     expect(isLikelySpendingNotification("Win up to RM 10,000 cashback this weekend!").ok).toBe(false);
@@ -99,6 +101,11 @@ describe("PII stripping & Malaysian parsers", () => {
     expect(isLikelySpendingNotification("You received RM 50.00 from Ali").ok).toBe(false);
     expect(isLikelySpendingNotification("Reload successful RM 100.00 into your TNG eWallet").ok).toBe(false);
     expect(isLikelySpendingNotification("Welcome to MAE! Check out new features").ok).toBe(false);
+    expect(isLikelySpendingNotification("TNG eWallet Last chance for RM888! Get Soundbox Pocket for RM125 by 31 Dec").ok).toBe(false);
+    expect(isLikelySpendingNotification("TNG eWallet Reload eWallet, get 10% cashback! top up min RM30").ok).toBe(false);
+    expect(isLikelySpendingNotification("RHB Mobile Banking Daily Check-in Ready! Log in now to claim your exclusive Daily Rewards!").ok).toBe(false);
+    expect(isLikelySpendingNotification("BIMB Mobile You have a transaction to approve").ok).toBe(false);
+    expect(isLikelySpendingNotification("TNG eWallet You've just earned 3 points!").ok).toBe(false);
   });
 
   it("parses BM/EN natural spending text", () => {

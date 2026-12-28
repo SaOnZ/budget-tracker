@@ -177,16 +177,45 @@ async function handleWebhook(
 
   if (kind === "apple-pay") {
     const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
-    const amount_sen = parseRmToSen(body.amount ?? body.amount_rm);
-    const merchant = typeof body.merchant === "string" ? body.merchant.trim().slice(0, 120) : "";
-    const card = typeof body.card_or_pass === "string" ? body.card_or_pass : "";
+    const rawMerchant = typeof body.merchant === "string" ? body.merchant.trim().slice(0, 120) : "";
+    const card = typeof body.card_or_pass === "string" ? body.card_or_pass.trim() : "";
+    const rawText = typeof body.text === "string" ? body.text.trim() : "";
     const my = parseTimestampToMY(body.timestamp);
+
+    let amount_sen = parseRmToSen(body.amount ?? body.amount_rm);
+    let merchant = rawMerchant;
+    let wallet = inferWalletFromCard(card, wallets);
+    let category = inferCategory(merchant);
+
+    if (amount_sen <= 0) {
+      const combined = [rawMerchant, card, rawText].filter(Boolean).join(" ").trim();
+      const parsed = combined ? parseExpenseText(combined, my, wallets) : null;
+      if (parsed && parsed.amount_sen > 0) {
+        amount_sen = parsed.amount_sen;
+        if (!merchant) merchant = parsed.merchant;
+        if (!card) wallet = parsed.wallet;
+        category = inferCategory(`${merchant} ${combined}`);
+      }
+    }
+
+    if (amount_sen <= 0) {
+      const preview = stripPii(
+        [body.amount ?? body.amount_rm, rawMerchant, card, rawText]
+          .filter((v) => v !== undefined && v !== null && String(v).trim() !== "")
+          .join(" | ")
+      )
+        .replace(/\s+/g, " ")
+        .slice(0, 120);
+      await writeAudit(env, "apple_pay_ignored", "apple_pay", null, preview || "Missing amount");
+      return bad("Amount is required");
+    }
+
     const validated = validateTransactionInput(
       {
         amount_sen,
         merchant: merchant || "Apple Pay Purchase",
-        wallet: inferWalletFromCard(card, wallets),
-        category: inferCategory(merchant),
+        wallet,
+        category,
         tx_date: my.date,
         tx_time: my.time,
         note: card ? `Card: ${card.slice(0, 40)}` : "Apple Pay",
@@ -198,7 +227,17 @@ async function handleWebhook(
     if (!validated.ok) return bad(validated.error);
     const withRules = applyMerchantRules(validated.data, rules);
     const saved = await insertTransaction(env, withRules, { deduplicate: true });
-    return json({ ok: true, duplicate: saved.duplicate, id: saved.id });
+    const wShort = walletOf(withRules.wallet, wallets).short;
+    const resp: Record<string, unknown> = {
+      ok: true,
+      duplicate: saved.duplicate,
+      saved: !saved.duplicate,
+      id: saved.id,
+    };
+    if (!saved.duplicate) {
+      resp.summary = `Logged ${rm(withRules.amount_sen)} • ${withRules.merchant} (${wShort})`;
+    }
+    return json(resp);
   }
 
   if (kind === "receipt") {
@@ -246,7 +285,7 @@ async function handleWebhook(
     if (!check.ok) {
       const preview = stripPii(combined).replace(/\s+/g, " ").slice(0, 120);
       await writeAudit(env, "notif_ignored", "notification", null, `${check.reason}: ${preview}`);
-      return json({ ok: true, ignored: true, saved: false, reason: check.reason, summary: "" });
+      return json({ ok: true, ignored: true, saved: false, reason: check.reason });
     }
 
     const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
@@ -270,7 +309,7 @@ async function handleWebhook(
     if (!draft) {
       const preview = stripPii(combined).replace(/\s+/g, " ").slice(0, 120);
       await writeAudit(env, "notif_ignored", "notification", null, `Unparseable: ${preview}`);
-      return json({ ok: true, ignored: true, saved: false, reason: "Could not parse spending amount", summary: "" });
+      return json({ ok: true, ignored: true, saved: false, reason: "Could not parse spending amount" });
     }
 
     // Use the exact notification delivery timestamp when supplied for accurate deduplication
@@ -287,15 +326,18 @@ async function handleWebhook(
     draft = applyMerchantRules(draft, rules);
     const saved = await insertTransaction(env, draft, { deduplicate: true });
     const wName = walletOf(draft.wallet, wallets).short;
-    return json({
+    const resp: Record<string, unknown> = {
       ok: true,
       ignored: false,
       duplicate: saved.duplicate,
       saved: !saved.duplicate,
       id: saved.id,
       provider,
-      summary: saved.duplicate ? "" : `Logged ${rm(draft.amount_sen)} • ${draft.merchant} (${wName})`,
-    });
+    };
+    if (!saved.duplicate) {
+      resp.summary = `Logged ${rm(draft.amount_sen)} • ${draft.merchant} (${wName})`;
+    }
+    return json(resp);
   }
 
   if (kind === "email") {
