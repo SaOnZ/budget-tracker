@@ -7,8 +7,10 @@ import {
   type CategoryBudgets,
   type MerchantRule,
   type RecurringBill,
+  type SavingsGoal,
   type Transaction,
   type TransactionInput,
+  type TxType,
   type WalletDef,
 } from "./core.ts";
 import { BottomSheet } from "./motion.tsx";
@@ -18,11 +20,11 @@ import { AiChat, type ChatMessage } from "./screens/AiChat.tsx";
 import { Home } from "./screens/Home.tsx";
 import { Insights } from "./screens/Insights.tsx";
 import { Login } from "./screens/Login.tsx";
+import { Savings } from "./screens/Savings.tsx";
 import { Setup } from "./screens/Setup.tsx";
 import { TransactionDetail } from "./screens/TransactionDetail.tsx";
 
-type Tab = "home" | "insights" | "ai" | "setup";
-const TAB_ORDER: Tab[] = ["home", "insights", "ai", "setup"];
+type Tab = "home" | "insights" | "savings" | "ai" | "setup";
 
 interface ToastState {
   msg: string;
@@ -32,7 +34,7 @@ interface ToastState {
 
 const welcomeMessage = (m: string): ChatMessage => ({
   role: "ai",
-  text: `Hi! I'm connected to your ${formatMonthLabel(m)} spending summary (PII stripped before any cloud AI call). Ask about your spending or tell me an expense to log.`,
+  text: `Hi! I'm connected to your ${formatMonthLabel(m)} Cash Flow, Wallet Balances, Net Worth, and Savings Goals (PII stripped before any cloud AI call).`,
 });
 
 export function App() {
@@ -42,13 +44,16 @@ export function App() {
   const [loginNotice, setLoginNotice] = useState("");
 
   const [tab, setTab] = useState<Tab>("home");
-  const [tabDir, setTabDir] = useState<"left" | "right" | "up">("up");
+  const [prevTab, setPrevTab] = useState<Tab>("home");
   const [addMode, setAddMode] = useState<"hub" | "receipt" | "text" | "manual" | "confirm" | null>(null);
+  const [addType, setAddType] = useState<TxType>("expense");
+  const [addGoalId, setAddGoalId] = useState<string | null>(null);
   const [draftOverride, setDraftOverride] = useState<TransactionInput | null>(null);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
 
   const [month, setMonth] = useState(() => nowMY().month);
   const [wallets, setWallets] = useState<WalletDef[]>(WALLETS);
+  const [goals, setGoals] = useState<SavingsGoal[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [insights, setInsights] = useState<InsightsData | null>(null);
   const [rules, setRules] = useState<MerchantRule[]>([]);
@@ -58,6 +63,8 @@ export function App() {
   const [settings, setSettings] = useState<SettingsData>({
     monthly_budget_sen: 250000,
     ai_confirm_write: true,
+    auto_log_income: true,
+    auto_log_transfers: true,
   });
 
   const [loading, setLoading] = useState(false);
@@ -84,8 +91,9 @@ export function App() {
       if (!opts.silent) setLoading(true);
       setLoadError("");
       try {
-        const [wList, txs, ins, set, rList, cBud, recList] = await Promise.all([
+        const [wList, gList, txs, ins, set, rList, cBud, recList] = await Promise.all([
           api.listWallets(),
+          api.listGoals(),
           api.listTx(targetMonth),
           api.insights(targetMonth),
           api.getSettings(),
@@ -94,7 +102,7 @@ export function App() {
           api.listRecurring(),
         ]);
         setWallets(wList);
-        // Hide any transactions currently in the Undo grace window
+        setGoals(gList);
         const pendingIds = pendingDeletesRef.current;
         setTransactions(pendingIds.size ? txs.filter((t) => !pendingIds.has(t.id)) : txs);
         setInsights(ins);
@@ -121,23 +129,16 @@ export function App() {
     [showToast]
   );
 
-  useEffect(() => {
-    api
-      .authStatus()
-      .then((s) => {
-        setAuthed(s.authenticated);
-        setHasPasskeys(s.hasPasskeys);
-      })
-      .catch(() => {})
-      .finally(() => setAuthReady(true));
-  }, []);
-
   const syncOfflineQueue = useCallback(async () => {
-    if (!getOfflineQueue().length) return;
+    const q = getOfflineQueue();
+    if (q.length === 0) {
+      setOfflineCount(0);
+      return;
+    }
     const { synced, remaining } = await flushOfflineQueue((tx) => api.createTx(tx));
     setOfflineCount(remaining);
     if (synced > 0) {
-      showToast(`Synced ${synced} offline transaction${synced > 1 ? "s" : ""}`);
+      showToast(`Synced ${synced} offline item${synced > 1 ? "s" : ""}!`);
       void loadData(month, { silent: true });
     }
   }, [loadData, month, showToast]);
@@ -145,10 +146,7 @@ export function App() {
   useEffect(() => {
     const onOnline = () => {
       setOnline(true);
-      if (authed) {
-        void syncOfflineQueue();
-        void loadData(month, { silent: true });
-      }
+      void syncOfflineQueue();
     };
     const onOffline = () => setOnline(false);
     window.addEventListener("online", onOnline);
@@ -157,12 +155,30 @@ export function App() {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [authed, month, loadData, syncOfflineQueue]);
+  }, [syncOfflineQueue]);
+
+  useEffect(() => {
+    api
+      .authStatus()
+      .then((s) => {
+        setAuthed(s.authenticated);
+        setHasPasskeys(s.hasPasskeys);
+      })
+      .catch(() => {
+        setAuthed(false);
+        setHasPasskeys(false);
+      })
+      .finally(() => setAuthReady(true));
+  }, []);
+
+  useEffect(() => {
+    if (authed) void loadData(month);
+  }, [authed, month, loadData]);
 
   useEffect(() => {
     if (!authed) return;
     const maybeSync = () => {
-      if (document.visibilityState === "visible" && Date.now() - lastSyncRef.current > 3000) {
+      if (document.visibilityState === "visible" && Date.now() - lastSyncRef.current > 20_000) {
         void loadData(month, { silent: true });
       }
     };
@@ -174,95 +190,37 @@ export function App() {
     };
   }, [authed, month, loadData]);
 
-  useEffect(() => {
-    if (authed) {
-      void loadData(month);
-    }
-  }, [authed, month, loadData]);
-
-  const switchTab = (next: Tab) => {
-    if (next === tab) {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      return;
-    }
-    const prevIdx = TAB_ORDER.indexOf(tab);
-    const nextIdx = TAB_ORDER.indexOf(next);
-    setTabDir(nextIdx > prevIdx ? "right" : "left");
+  function switchTab(next: Tab) {
+    if (next === tab) return;
+    setPrevTab(tab);
     setTab(next);
-    window.scrollTo({ top: 0, behavior: "auto" });
-  };
-
-  async function handleLogout() {
-    try {
-      await api.logout();
-    } finally {
-      setAuthed(false);
-      setTransactions([]);
-      setInsights(null);
-      setTab("home");
-      setAddMode(null);
-      setDraftOverride(null);
-      setEditingTx(null);
-      setLoginNotice("");
-      setChatMessages([welcomeMessage(nowMY().month)]);
-    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function openAdd(
     mode: "hub" | "receipt" | "text" | "manual" | "confirm" = "manual",
+    txType: TxType = "expense",
+    goalId: string | null = null,
     draft: TransactionInput | null = null
   ) {
     setEditingTx(null);
     setDraftOverride(draft);
+    setAddType(draft?.tx_type ?? txType);
+    setAddGoalId(goalId);
     setAddMode(mode);
-  }
-
-  function openTx(tx: Transaction) {
-    setAddMode(null);
-    setDraftOverride(null);
-    setEditingTx(tx);
-  }
-
-  function handleSwipeDelete(tx: Transaction) {
-    // Optimistically remove from list and commit D1 deletion after 4.5s unless user taps Undo
-    setTransactions((prev) => prev.filter((item) => item.id !== tx.id));
-    const timer = setTimeout(() => {
-      pendingDeletesRef.current.delete(tx.id);
-      void api
-        .deleteTx(tx.id)
-        .then(() => loadData(month, { silent: true }))
-        .catch(() => {
-          showToast("Delete failed — restored item");
-          void loadData(month, { silent: true });
-        });
-    }, 4500);
-    pendingDeletesRef.current.set(tx.id, timer);
-
-    showToast(`Deleted ${tx.merchant}`, {
-      actionLabel: "Undo",
-      duration: 4500,
-      onAction: () => {
-        const pending = pendingDeletesRef.current.get(tx.id);
-        if (pending) {
-          clearTimeout(pending);
-          pendingDeletesRef.current.delete(tx.id);
-          setTransactions((prev) =>
-            [...prev, tx].sort((a, b) => (b.tx_date + b.tx_time).localeCompare(a.tx_date + a.tx_time))
-          );
-          setToast(null);
-        }
-      },
-    });
   }
 
   function handleDuplicateFromTx(tx: Transaction) {
     const my = nowMY();
-    openAdd("confirm", {
+    openAdd("confirm", tx.tx_type ?? "expense", tx.goal_id, {
+      tx_type: tx.tx_type ?? "expense",
       tx_date: my.date,
       tx_time: my.time,
       amount_sen: tx.amount_sen,
       reimbursed_sen: 0,
       wallet: tx.wallet,
+      to_wallet: tx.to_wallet,
+      goal_id: tx.goal_id,
       category: tx.category,
       merchant: tx.merchant,
       note: tx.note,
@@ -270,11 +228,62 @@ export function App() {
     });
   }
 
+  function handleSwipeDelete(tx: Transaction) {
+    setTransactions((prev) => prev.filter((item) => item.id !== tx.id));
+    const timer = setTimeout(async () => {
+      pendingDeletesRef.current.delete(tx.id);
+      try {
+        await api.deleteTx(tx.id);
+        void loadData(month, { silent: true });
+      } catch (err) {
+        showToast(err instanceof ApiError ? err.message : "Could not delete entry");
+        void loadData(month, { silent: true });
+      }
+    }, 4500);
+    pendingDeletesRef.current.set(tx.id, timer);
+
+    showToast(`Deleted "${tx.merchant}"`, {
+      duration: 4500,
+      actionLabel: "Undo",
+      onAction: () => {
+        const pending = pendingDeletesRef.current.get(tx.id);
+        if (pending) {
+          clearTimeout(pending);
+          pendingDeletesRef.current.delete(tx.id);
+        }
+        setToast(null);
+        setTransactions((prev) =>
+          [...prev, tx].sort((a, b) =>
+            `${b.tx_date} ${b.tx_time}`.localeCompare(`${a.tx_date} ${a.tx_time}`)
+          )
+        );
+      },
+    });
+  }
+
+  async function handleLogout() {
+    try {
+      await api.logout();
+    } finally {
+      for (const timer of pendingDeletesRef.current.values()) clearTimeout(timer);
+      pendingDeletesRef.current.clear();
+      setAuthed(false);
+      setTransactions([]);
+      setInsights(null);
+      setGoals([]);
+      setAddMode(null);
+      setEditingTx(null);
+      setTab("home");
+      setLoginNotice("");
+      setChatMessages([welcomeMessage(nowMY().month)]);
+    }
+  }
+
   if (!authReady) {
     return (
       <div className="login-wrap">
         <div className="spinner" />
-        <p className="small">Loading DuitLog…</p>
+        <p className="small">Opening DuitLog…</p>
       </div>
     );
   }
@@ -292,7 +301,14 @@ export function App() {
     );
   }
 
-  const tabIndex = TAB_ORDER.indexOf(tab);
+  const spendableSen = insights?.spendable_sen ?? wallets
+    .filter((w) => (w.account_group ?? "spendable") === "spendable")
+    .reduce((s, w) => s + (w.balance_sen ?? 0), 0);
+  const savingsWealthSen = insights?.savings_wealth_sen ?? (
+    wallets.filter((w) => (w.account_group ?? "spendable") !== "spendable").reduce((s, w) => s + (w.balance_sen ?? 0), 0) +
+    goals.reduce((s, g) => s + g.current_sen, 0)
+  );
+  const netWorthSen = insights?.net_worth_sen ?? spendableSen + savingsWealthSen;
 
   return (
     <div className="app-shell">
@@ -305,7 +321,7 @@ export function App() {
         )}
         {online && offlineCount > 0 && (
           <div className="status-banner offline">
-            <span>{offlineCount} offline transaction{offlineCount > 1 ? "s" : ""} waiting</span>
+            <span>{offlineCount} offline item{offlineCount > 1 ? "s" : ""} waiting</span>
             <button className="btn sm" onClick={() => void syncOfflineQueue()}>
               Sync Now
             </button>
@@ -320,20 +336,26 @@ export function App() {
           </div>
         )}
 
-        <div key={tab} className={`tab-stage dir-${tabDir}`}>
+        <div key={tab} className="tab-stage dir-up">
           {tab === "home" && (
             <Home
               month={month}
               budgetSen={settings.monthly_budget_sen}
               wallets={wallets}
+              goals={goals}
               transactions={transactions}
               categoryBudgets={categoryBudgets}
               recurringBills={recurringBills}
+              spendableSen={spendableSen}
               loading={loading}
               onRefresh={() => void loadData(month)}
               onChangeMonth={setMonth}
-              onAdd={(mode = "manual") => openAdd(mode)}
-              onOpenTx={openTx}
+              onAdd={(mode = "manual", txType = "expense") => openAdd(mode, txType)}
+              onOpenTx={(tx) => {
+                setAddMode(null);
+                setDraftOverride(null);
+                setEditingTx(tx);
+              }}
               onDuplicateTx={handleDuplicateFromTx}
               onDeleteTx={handleSwipeDelete}
               onPayBill={async (id) => {
@@ -345,7 +367,8 @@ export function App() {
                   showToast(err instanceof ApiError ? err.message : "Could not mark bill paid");
                 }
               }}
-              onManageWallets={() => switchTab("setup")}
+              onOpenSavings={() => switchTab("savings")}
+              onOpenSetup={() => switchTab("setup")}
             />
           )}
           {tab === "insights" && (
@@ -361,7 +384,36 @@ export function App() {
                 showToast(limitSen === 0 ? "Category cap cleared" : "Category cap saved");
               }}
               onChangeMonth={setMonth}
-              onOpenTx={openTx}
+              onOpenTx={(tx) => {
+                setAddMode(null);
+                setEditingTx(tx);
+              }}
+              onOpenSetup={() => switchTab("setup")}
+            />
+          )}
+          {tab === "savings" && (
+            <Savings
+              month={month}
+              wallets={wallets}
+              goals={goals}
+              recurringBills={recurringBills}
+              spendableSen={spendableSen}
+              savingsWealthSen={savingsWealthSen}
+              netWorthSen={netWorthSen}
+              onTopUpGoal={(goalId) => openAdd("manual", "savings", goalId)}
+              onTransfer={() => openAdd("manual", "transfer")}
+              onPayBill={async (id) => {
+                try {
+                  await api.payRecurring(id, month);
+                  showToast("Bill marked paid & logged!");
+                  void loadData(month);
+                } catch (err) {
+                  showToast(err instanceof ApiError ? err.message : "Could not mark bill paid");
+                }
+              }}
+              onRefresh={() => void loadData(month)}
+              onOpenSetup={() => switchTab("setup")}
+              onToast={showToast}
             />
           )}
           {tab === "ai" && (
@@ -372,25 +424,23 @@ export function App() {
               onMessagesChange={setChatMessages}
               onClearChat={() => setChatMessages([welcomeMessage(month)])}
               aiConfirmWrite={settings.ai_confirm_write}
-              onEditProposal={(draft) => openAdd("confirm", draft)}
+              onEditProposal={(draft) => openAdd("confirm", draft.tx_type ?? "expense", draft.goal_id ?? null, draft)}
               onSaved={() => void loadData(month)}
+              onOpenSetup={() => switchTab("setup")}
               onToast={showToast}
             />
           )}
           {tab === "setup" && (
             <Setup
               settings={settings}
-              wallets={wallets}
               rules={rules}
               categoryBudgets={categoryBudgets}
-              recurringBills={recurringBills}
-              month={month}
               onSettingsChanged={(s) => {
                 setSettings(s);
                 void loadData(month);
               }}
-              onWalletsChanged={() => void loadData(month)}
               onDataChanged={() => void loadData(month)}
+              onBack={() => switchTab(prevTab === "setup" ? "home" : prevTab)}
               onLogout={() => void handleLogout()}
               onToast={showToast}
             />
@@ -398,10 +448,9 @@ export function App() {
         </div>
       </main>
 
-      {/* Interactive slide-up Add sheet */}
       <BottomSheet
         open={Boolean(addMode)}
-        title={addMode === "confirm" ? "Review & Confirm" : "Log Spending"}
+        title={addMode === "confirm" ? "Review & Confirm" : "Log Money"}
         onClose={() => {
           setAddMode(null);
           setDraftOverride(null);
@@ -410,12 +459,20 @@ export function App() {
         {addMode && (
           <Add
             initialMode={addMode === "hub" ? "manual" : addMode}
+            initialType={addType}
+            initialGoalId={addGoalId}
             initialDraft={draftOverride}
             wallets={wallets}
+            goals={goals}
+            recentTransactions={transactions}
             inSheet
             onCancel={() => {
               setAddMode(null);
               setDraftOverride(null);
+            }}
+            onCreateGoal={() => {
+              setAddMode(null);
+              switchTab("savings");
             }}
             onSaved={(txDate, keepOpen) => {
               setOfflineCount(getOfflineQueue().length);
@@ -432,18 +489,12 @@ export function App() {
         )}
       </BottomSheet>
 
-      {/* Interactive slide-up Edit Transaction sheet */}
       <BottomSheet
         open={Boolean(editingTx)}
-        title="Edit Transaction"
+        title="Edit Entry"
         headerRight={
           editingTx ? (
-            <button
-              type="button"
-              className="link"
-              style={{ fontSize: 13 }}
-              onClick={() => handleDuplicateFromTx(editingTx)}
-            >
+            <button type="button" className="link" style={{ fontSize: 13 }} onClick={() => handleDuplicateFromTx(editingTx)}>
               ⧉ Duplicate
             </button>
           ) : null
@@ -454,9 +505,10 @@ export function App() {
           <TransactionDetail
             tx={editingTx}
             wallets={wallets}
+            goals={goals}
             inSheet
             onBack={() => setEditingTx(null)}
-            onDuplicate={(draft) => openAdd("confirm", draft)}
+            onDuplicate={(draft) => openAdd("confirm", draft.tx_type ?? "expense", draft.goal_id ?? null, draft)}
             onChanged={() => {
               setEditingTx(null);
               void loadData(month);
@@ -466,33 +518,23 @@ export function App() {
         )}
       </BottomSheet>
 
-      <nav
-        className="bottom-nav"
-        aria-label="Primary"
-        style={{ ["--tab-idx" as any]: tabIndex }}
-      >
-        <div className="nav-track">
-          <div className="nav-pill" aria-hidden="true">
-            <i />
-          </div>
-          {(
-            [
-              ["home", "🏠", "Home"],
-              ["insights", "📊", "Insights"],
-              ["ai", "✨", "AI"],
-              ["setup", "⚙️", "Setup"],
-            ] as Array<[Tab, string, string]>
-          ).map(([id, ico, label]) => (
-            <button
-              key={id}
-              className={tab === id ? "on" : ""}
-              aria-current={tab === id ? "page" : undefined}
-              onClick={() => switchTab(id)}
-            >
-              <span>{ico}</span>
-              {label}
-            </button>
-          ))}
+      <nav className="bottom-nav v2-dock" aria-label="Primary">
+        <div className="dock-grid">
+          <button className={`dock-tab ${tab === "home" ? "on" : ""}`} aria-current={tab === "home" ? "page" : undefined} onClick={() => switchTab("home")}>
+            <span>🏠</span>Home
+          </button>
+          <button className={`dock-tab ${tab === "insights" ? "on" : ""}`} aria-current={tab === "insights" ? "page" : undefined} onClick={() => switchTab("insights")}>
+            <span>📊</span>Flow
+          </button>
+          <button className="dock-plus" aria-label="Log money" onClick={() => openAdd("manual", "expense")}>
+            +
+          </button>
+          <button className={`dock-tab ${tab === "savings" ? "on" : ""}`} aria-current={tab === "savings" ? "page" : undefined} onClick={() => switchTab("savings")}>
+            <span>🏦</span>Savings
+          </button>
+          <button className={`dock-tab ${tab === "ai" ? "on" : ""}`} aria-current={tab === "ai" ? "page" : undefined} onClick={() => switchTab("ai")}>
+            <span>✨</span>AI
+          </button>
         </div>
       </nav>
 

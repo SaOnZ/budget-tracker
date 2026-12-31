@@ -1,5 +1,7 @@
 import {
   CATEGORY_IDS,
+  INCOME_CATEGORY_IDS,
+  TX_TYPES,
   WALLETS,
   daysInMonth,
   isValidWalletId,
@@ -7,13 +9,19 @@ import {
   nowMY,
   shiftMonth,
   slugifyWalletId,
+  type AccountGroup,
+  type AnyCategoryId,
   type CategoryBudgets,
   type CategoryId,
+  type GoalKind,
   type MerchantRule,
   type RecurringBill,
+  type SavingsGoal,
+  type SavingsGoalInput,
   type SourceId,
   type Transaction,
   type TransactionInput,
+  type TxType,
   type WalletDef,
   type WalletId,
   type WalletInput,
@@ -55,20 +63,26 @@ export async function getAuditLogs(env: Env, limit = 50) {
   );
 }
 
-export async function getSettings(env: Env): Promise<{ monthly_budget_sen: number; ai_confirm_write: boolean }> {
+export interface StoredSettings {
+  monthly_budget_sen: number;
+  ai_confirm_write: boolean;
+  auto_log_income: boolean;
+  auto_log_transfers: boolean;
+}
+
+export async function getSettings(env: Env): Promise<StoredSettings> {
   const rows = await all(env, "SELECT key, value FROM settings");
   const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   const budget = Number(map.monthly_budget_sen ?? 250000);
   return {
     monthly_budget_sen: Number.isInteger(budget) && budget >= 10000 ? budget : 250000,
     ai_confirm_write: map.ai_confirm_write !== "false",
+    auto_log_income: map.auto_log_income !== "false",
+    auto_log_transfers: map.auto_log_transfers !== "false",
   };
 }
 
-export async function saveSettings(
-  env: Env,
-  patch: { monthly_budget_sen?: number; ai_confirm_write?: boolean }
-) {
+export async function saveSettings(env: Env, patch: Partial<StoredSettings>) {
   const stmts = [];
   if (patch.monthly_budget_sen !== undefined) {
     stmts.push(
@@ -84,6 +98,20 @@ export async function saveSettings(
       )
     );
   }
+  if (patch.auto_log_income !== undefined) {
+    stmts.push(
+      env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('auto_log_income', ?)").bind(
+        patch.auto_log_income ? "true" : "false"
+      )
+    );
+  }
+  if (patch.auto_log_transfers !== undefined) {
+    stmts.push(
+      env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('auto_log_transfers', ?)").bind(
+        patch.auto_log_transfers ? "true" : "false"
+      )
+    );
+  }
   if (stmts.length) await env.DB.batch(stmts);
   return getSettings(env);
 }
@@ -93,13 +121,19 @@ function toMinuteEpoch(date: string, time: string): number {
   return Number.isFinite(ms) ? Math.floor(ms / 60_000) : 0;
 }
 
-export async function computeDedupHash(amount_sen: number, wallet: string, tx_date: string, tx_time: string) {
-  // 10-minute bucket hash for fast indexed duplicate checks
+export async function computeDedupHash(
+  amount_sen: number,
+  wallet: string,
+  tx_date: string,
+  tx_time: string,
+  tx_type: TxType = "expense"
+) {
   const bucket = Math.floor(toMinuteEpoch(tx_date, tx_time) / 10);
-  return sha256Hex(`${amount_sen}|${wallet}|${bucket}`);
+  return sha256Hex(`${tx_type}|${amount_sen}|${wallet}|${bucket}`);
 }
 
 export async function findDuplicate(env: Env, input: TransactionInput): Promise<string | null> {
+  const txType: TxType = input.tx_type ?? "expense";
   const exactBucket = toMinuteEpoch(input.tx_date, input.tx_time);
   const buckets = [
     Math.floor((exactBucket - 10) / 10),
@@ -107,16 +141,22 @@ export async function findDuplicate(env: Env, input: TransactionInput): Promise<
     Math.floor((exactBucket + 10) / 10),
   ];
   const hashes = await Promise.all(
-    buckets.map((b) => sha256Hex(`${input.amount_sen}|${input.wallet}|${b}`))
+    buckets.map((b) => sha256Hex(`${txType}|${input.amount_sen}|${input.wallet}|${b}`))
   );
+  // Also check legacy hash format (without tx_type prefix) for backwards compat on expenses
+  const legacyHashes =
+    txType === "expense"
+      ? await Promise.all(buckets.map((b) => sha256Hex(`${input.amount_sen}|${input.wallet}|${b}`)))
+      : [];
+  const allHashes = [...hashes, ...legacyHashes];
+  const placeholders = allHashes.map(() => "?").join(", ");
   const rows = await all(
     env,
-    "SELECT id, tx_date, tx_time FROM transactions WHERE dedup_hash IN (?, ?, ?) AND amount_sen = ? AND wallet = ? LIMIT 10",
-    hashes[0],
-    hashes[1],
-    hashes[2],
+    `SELECT id, tx_date, tx_time, tx_type FROM transactions WHERE dedup_hash IN (${placeholders}) AND amount_sen = ? AND wallet = ? AND COALESCE(tx_type, 'expense') = ? LIMIT 10`,
+    ...allHashes,
     input.amount_sen,
-    input.wallet
+    input.wallet,
+    txType
   );
   for (const r of rows) {
     if (Math.abs(toMinuteEpoch(r.tx_date, r.tx_time) - exactBucket) <= 10) {
@@ -131,14 +171,18 @@ async function decryptRow(env: Env, row: any): Promise<Transaction> {
     decryptField(env.DATA_ENCRYPTION_KEY, row.merchant_enc),
     decryptField(env.DATA_ENCRYPTION_KEY, row.note_enc),
   ]);
+  const txType: TxType = TX_TYPES.includes(row.tx_type) ? row.tx_type : "expense";
   return {
     id: row.id,
+    tx_type: txType,
     tx_date: row.tx_date,
     tx_time: row.tx_time,
     amount_sen: Number(row.amount_sen),
     reimbursed_sen: Number(row.reimbursed_sen ?? 0),
     wallet: row.wallet,
-    category: row.category,
+    to_wallet: (row.to_wallet ?? null) as WalletId | null,
+    goal_id: (row.goal_id ?? null) as string | null,
+    category: row.category as AnyCategoryId,
     merchant,
     note,
     source: row.source as SourceId,
@@ -149,19 +193,50 @@ async function decryptRow(env: Env, row: any): Promise<Transaction> {
 }
 
 export async function listWallets(env: Env): Promise<WalletDef[]> {
-  const rows = await all(
-    env,
-    "SELECT id, name, short, kind, color, is_primary FROM wallets ORDER BY is_primary DESC, sort_order ASC, created_at ASC"
-  );
-  if (!rows.length) return WALLETS;
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    short: r.short,
-    kind: r.kind as WalletKind,
-    color: r.color,
-    primary: Boolean(r.is_primary),
-  }));
+  const [rows, txRows] = await Promise.all([
+    all(
+      env,
+      "SELECT id, name, short, kind, color, is_primary, COALESCE(opening_balance_sen, 0) AS opening_balance_sen, COALESCE(account_group, 'spendable') AS account_group FROM wallets ORDER BY is_primary DESC, sort_order ASC, created_at ASC"
+    ),
+    all(
+      env,
+      "SELECT COALESCE(tx_type, 'expense') AS tx_type, wallet, to_wallet, amount_sen, COALESCE(reimbursed_sen, 0) AS reimbursed_sen FROM transactions"
+    ),
+  ]);
+  if (!rows.length) return WALLETS.map((w) => ({ ...w, balance_sen: w.opening_balance_sen ?? 0 }));
+
+  const deltas: Record<string, number> = {};
+  for (const r of rows) deltas[r.id] = 0;
+  for (const t of txRows) {
+    const gross = Number(t.amount_sen);
+    const reimb = Number(t.reimbursed_sen ?? 0);
+    const type = String(t.tx_type);
+    if (type === "expense") {
+      deltas[t.wallet] = (deltas[t.wallet] ?? 0) - netSen({ amount_sen: gross, reimbursed_sen: reimb });
+    } else if (type === "income") {
+      deltas[t.wallet] = (deltas[t.wallet] ?? 0) + gross;
+    } else if (type === "transfer") {
+      deltas[t.wallet] = (deltas[t.wallet] ?? 0) - gross;
+      if (t.to_wallet) deltas[t.to_wallet] = (deltas[t.to_wallet] ?? 0) + gross;
+    } else if (type === "savings") {
+      deltas[t.wallet] = (deltas[t.wallet] ?? 0) - gross;
+    }
+  }
+
+  return rows.map((r) => {
+    const opening = Number(r.opening_balance_sen ?? 0);
+    return {
+      id: r.id,
+      name: r.name,
+      short: r.short,
+      kind: r.kind as WalletKind,
+      color: r.color,
+      primary: Boolean(r.is_primary),
+      opening_balance_sen: opening,
+      account_group: (r.account_group ?? "spendable") as AccountGroup,
+      balance_sen: opening + (deltas[r.id] ?? 0),
+    };
+  });
 }
 
 export async function createWallet(env: Env, input: WalletInput): Promise<WalletDef> {
@@ -172,11 +247,15 @@ export async function createWallet(env: Env, input: WalletInput): Promise<Wallet
   while (existing.has(id)) {
     id = `${base.slice(0, 26)}-${n++}`;
   }
-  const maxOrderRow = (await all(env, "SELECT COALESCE(MAX(sort_order), 10) AS mx FROM wallets WHERE is_primary = 1"))[0];
+  const maxOrderRow = (
+    await all(env, "SELECT COALESCE(MAX(sort_order), 10) AS mx FROM wallets WHERE is_primary = 1")
+  )[0];
   const sortOrder = input.primary ? Number(maxOrderRow?.mx ?? 10) + 1 : 98;
+  const opening = input.opening_balance_sen ?? 0;
+  const group: AccountGroup = input.account_group ?? "spendable";
   await run(
     env,
-    "INSERT INTO wallets (id, name, short, kind, color, is_primary, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO wallets (id, name, short, kind, color, is_primary, sort_order, opening_balance_sen, account_group, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     id,
     input.name,
     input.short,
@@ -184,10 +263,28 @@ export async function createWallet(env: Env, input: WalletInput): Promise<Wallet
     input.color,
     input.primary ? 1 : 0,
     sortOrder,
+    opening,
+    group,
     Date.now()
   );
   await writeAudit(env, "wallet_create", "manual", null, `${id}:${input.kind}:${input.name}`);
-  return { id, ...input };
+  return { id, ...input, opening_balance_sen: opening, account_group: group, balance_sen: opening };
+}
+
+export async function reconcileWalletBalance(
+  env: Env,
+  id: string,
+  actualBalanceSen: number
+): Promise<WalletDef | null> {
+  const wallets = await listWallets(env);
+  const target = wallets.find((w) => w.id === id);
+  if (!target) return null;
+  const currentBalance = target.balance_sen ?? 0;
+  const diff = actualBalanceSen - currentBalance;
+  const nextOpening = (target.opening_balance_sen ?? 0) + diff;
+  await run(env, "UPDATE wallets SET opening_balance_sen = ? WHERE id = ?", nextOpening, id);
+  await writeAudit(env, "reconcile", "manual", null, `${id}:${diff >= 0 ? "+" : ""}${diff}`);
+  return { ...target, opening_balance_sen: nextOpening, balance_sen: actualBalanceSen };
 }
 
 export async function deleteWallet(
@@ -197,7 +294,9 @@ export async function deleteWallet(
   if (id === "cash") return { ok: false, status: 400, error: "Cash fallback wallet cannot be removed" };
   const found = (await all(env, "SELECT id, name FROM wallets WHERE id = ?", id))[0];
   if (!found) return { ok: false, status: 404, error: "Wallet not found" };
-  const used = Number((await all(env, "SELECT COUNT(*) AS cnt FROM transactions WHERE wallet = ?", id))[0]?.cnt ?? 0);
+  const used = Number(
+    (await all(env, "SELECT COUNT(*) AS cnt FROM transactions WHERE wallet = ? OR to_wallet = ?", id, id))[0]?.cnt ?? 0
+  );
   if (used > 0) {
     return {
       ok: false,
@@ -210,9 +309,123 @@ export async function deleteWallet(
   return { ok: true };
 }
 
+// === Savings Goals / Tabung & Wealth (AES-256-GCM encrypted names) ===
+export async function listSavingsGoals(env: Env): Promise<SavingsGoal[]> {
+  const [rows, contribs] = await Promise.all([
+    all(env, "SELECT * FROM savings_goals WHERE archived = 0 ORDER BY created_at ASC"),
+    all(
+      env,
+      "SELECT goal_id, COALESCE(SUM(amount_sen), 0) AS total FROM transactions WHERE COALESCE(tx_type, 'expense') = 'savings' AND goal_id IS NOT NULL GROUP BY goal_id"
+    ),
+  ]);
+  const addedMap: Record<string, number> = {};
+  for (const c of contribs) addedMap[String(c.goal_id)] = Number(c.total ?? 0);
+
+  return Promise.all(
+    rows.map(async (r) => {
+      const opening = Number(r.opening_sen ?? 0);
+      return {
+        id: r.id,
+        name: await decryptField(env.DATA_ENCRYPTION_KEY, r.name_enc),
+        icon: r.icon || "🎯",
+        color: r.color || "#14b8a6",
+        kind: (r.kind || "tabung") as GoalKind,
+        target_sen: Number(r.target_sen),
+        opening_sen: opening,
+        current_sen: opening + (addedMap[r.id] ?? 0),
+        monthly_plan_sen: Number(r.monthly_plan_sen ?? 0),
+        target_date: (r.target_date ?? null) as string | null,
+        dividend_rate: r.dividend_rate !== null && r.dividend_rate !== undefined ? Number(r.dividend_rate) : null,
+        archived: Boolean(r.archived),
+        created_at: Number(r.created_at),
+        updated_at: Number(r.updated_at),
+      };
+    })
+  );
+}
+
+export async function createSavingsGoal(env: Env, input: Required<SavingsGoalInput>): Promise<SavingsGoal> {
+  const id = "goal_" + randomHex(8);
+  const now = Date.now();
+  const name_enc = await encryptField(env.DATA_ENCRYPTION_KEY, input.name);
+  await run(
+    env,
+    `INSERT INTO savings_goals
+      (id, name_enc, icon, color, kind, target_sen, opening_sen, monthly_plan_sen, target_date, dividend_rate, archived, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+    id,
+    name_enc,
+    input.icon,
+    input.color,
+    input.kind,
+    input.target_sen,
+    input.opening_sen,
+    input.monthly_plan_sen,
+    input.target_date,
+    input.dividend_rate,
+    now,
+    now
+  );
+  await writeAudit(env, "goal_create", "manual", null, `${input.kind}:${input.target_sen}`);
+  return {
+    id,
+    name: input.name,
+    icon: input.icon,
+    color: input.color,
+    kind: input.kind,
+    target_sen: input.target_sen,
+    opening_sen: input.opening_sen,
+    current_sen: input.opening_sen,
+    monthly_plan_sen: input.monthly_plan_sen,
+    target_date: input.target_date,
+    dividend_rate: input.dividend_rate,
+    archived: false,
+    created_at: now,
+    updated_at: now,
+  };
+}
+
+export async function updateSavingsGoal(
+  env: Env,
+  id: string,
+  input: Required<SavingsGoalInput>
+): Promise<SavingsGoal | null> {
+  const existing = (await all(env, "SELECT id, created_at FROM savings_goals WHERE id = ?", id))[0];
+  if (!existing) return null;
+  const now = Date.now();
+  const name_enc = await encryptField(env.DATA_ENCRYPTION_KEY, input.name);
+  await run(
+    env,
+    `UPDATE savings_goals
+     SET name_enc = ?, icon = ?, color = ?, kind = ?, target_sen = ?, opening_sen = ?, monthly_plan_sen = ?, target_date = ?, dividend_rate = ?, updated_at = ?
+     WHERE id = ?`,
+    name_enc,
+    input.icon,
+    input.color,
+    input.kind,
+    input.target_sen,
+    input.opening_sen,
+    input.monthly_plan_sen,
+    input.target_date,
+    input.dividend_rate,
+    now,
+    id
+  );
+  await writeAudit(env, "goal_update", "manual", null, `${id}:${input.target_sen}`);
+  const goals = await listSavingsGoals(env);
+  return goals.find((g) => g.id === id) ?? null;
+}
+
+export async function deleteSavingsGoal(env: Env, id: string): Promise<boolean> {
+  const res = await run(env, "DELETE FROM savings_goals WHERE id = ?", id);
+  if ((res.meta?.changes ?? 0) === 0) return false;
+  await writeAudit(env, "goal_delete", "manual", null, id);
+  return true;
+}
+
 export async function listTransactions(
   env: Env,
-  opts: { month?: string; wallet?: string; category?: string; limit?: number } = {}
+  opts: { month?: string; wallet?: string; category?: string; tx_type?: string; limit?: number } = {}
 ): Promise<Transaction[]> {
   const where: string[] = [];
   const args: unknown[] = [];
@@ -221,12 +434,16 @@ export async function listTransactions(
     args.push(`${opts.month}-%`);
   }
   if (opts.wallet && isValidWalletId(opts.wallet)) {
-    where.push("wallet = ?");
-    args.push(opts.wallet);
+    where.push("(wallet = ? OR to_wallet = ?)");
+    args.push(opts.wallet, opts.wallet);
   }
-  if (opts.category && CATEGORY_IDS.includes(opts.category as any)) {
+  if (opts.category && (CATEGORY_IDS.includes(opts.category as any) || INCOME_CATEGORY_IDS.includes(opts.category as any) || opts.category === "transfer" || opts.category === "savings")) {
     where.push("category = ?");
     args.push(opts.category);
+  }
+  if (opts.tx_type && TX_TYPES.includes(opts.tx_type as TxType)) {
+    where.push("COALESCE(tx_type, 'expense') = ?");
+    args.push(opts.tx_type);
   }
   const lim = Math.min(2000, Math.max(1, opts.limit ?? 500));
   const sql = `SELECT * FROM transactions${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY tx_date DESC, tx_time DESC, created_at DESC LIMIT ?`;
@@ -239,35 +456,53 @@ export async function insertTransaction(
   input: TransactionInput,
   opts: { deduplicate?: boolean } = {}
 ): Promise<{ duplicate: boolean; id: string; transaction?: Transaction }> {
+  const tx_type: TxType = input.tx_type ?? "expense";
   if (opts.deduplicate) {
-    const dupId = await findDuplicate(env, input);
+    const dupId = await findDuplicate(env, { ...input, tx_type });
     if (dupId) {
-      await writeAudit(env, "dedup_skip", input.source, dupId, `Matched duplicate ${input.wallet} ${input.amount_sen}`);
+      await writeAudit(env, "dedup_skip", input.source, dupId, `Matched duplicate ${tx_type} ${input.wallet} ${input.amount_sen}`);
       return { duplicate: true, id: dupId };
     }
   }
 
   const now = Date.now();
   const id = input.id ?? "tx_" + randomHex(8);
-  const reimbursed_sen = input.reimbursed_sen ?? 0;
-  const auditId = await writeAudit(env, "create", input.source, id, `${input.wallet}:${input.category}:${input.amount_sen}`);
+  const reimbursed_sen = tx_type === "expense" ? (input.reimbursed_sen ?? 0) : 0;
+  const to_wallet = tx_type === "transfer" ? (input.to_wallet ?? null) : null;
+  const goal_id = tx_type === "savings" ? (input.goal_id ?? null) : null;
+  const auditAction =
+    input.source === "notification" && tx_type === "income"
+      ? "income_auto"
+      : input.source === "notification" && tx_type === "transfer"
+      ? "transfer_auto"
+      : "create";
+  const auditId = await writeAudit(
+    env,
+    auditAction,
+    input.source,
+    id,
+    `${tx_type}:${input.wallet}${to_wallet ? "->" + to_wallet : ""}:${input.category}:${input.amount_sen}`
+  );
   const [merchant_enc, note_enc, dedup_hash] = await Promise.all([
     encryptField(env.DATA_ENCRYPTION_KEY, input.merchant),
     encryptField(env.DATA_ENCRYPTION_KEY, input.note),
-    computeDedupHash(input.amount_sen, input.wallet, input.tx_date, input.tx_time),
+    computeDedupHash(input.amount_sen, input.wallet, input.tx_date, input.tx_time, tx_type),
   ]);
 
   await run(
     env,
     `INSERT INTO transactions
-      (id, tx_date, tx_time, amount_sen, reimbursed_sen, wallet, category, merchant_enc, note_enc, source, dedup_hash, audit_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (id, tx_type, tx_date, tx_time, amount_sen, reimbursed_sen, wallet, to_wallet, goal_id, category, merchant_enc, note_enc, source, dedup_hash, audit_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
+    tx_type,
     input.tx_date,
     input.tx_time,
     input.amount_sen,
     reimbursed_sen,
     input.wallet,
+    to_wallet,
+    goal_id,
     input.category,
     merchant_enc,
     note_enc,
@@ -283,11 +518,14 @@ export async function insertTransaction(
     id,
     transaction: {
       id,
+      tx_type,
       tx_date: input.tx_date,
       tx_time: input.tx_time,
       amount_sen: input.amount_sen,
       reimbursed_sen,
       wallet: input.wallet,
+      to_wallet,
+      goal_id,
       category: input.category,
       merchant: input.merchant,
       note: input.note,
@@ -308,23 +546,29 @@ export async function updateTransaction(
   if (!existing) return null;
 
   const now = Date.now();
-  const reimbursed_sen = input.reimbursed_sen ?? 0;
+  const tx_type: TxType = input.tx_type ?? "expense";
+  const reimbursed_sen = tx_type === "expense" ? (input.reimbursed_sen ?? 0) : 0;
+  const to_wallet = tx_type === "transfer" ? (input.to_wallet ?? null) : null;
+  const goal_id = tx_type === "savings" ? (input.goal_id ?? null) : null;
   const [merchant_enc, note_enc, dedup_hash] = await Promise.all([
     encryptField(env.DATA_ENCRYPTION_KEY, input.merchant),
     encryptField(env.DATA_ENCRYPTION_KEY, input.note),
-    computeDedupHash(input.amount_sen, input.wallet, input.tx_date, input.tx_time),
+    computeDedupHash(input.amount_sen, input.wallet, input.tx_date, input.tx_time, tx_type),
   ]);
 
   await run(
     env,
     `UPDATE transactions
-     SET tx_date = ?, tx_time = ?, amount_sen = ?, reimbursed_sen = ?, wallet = ?, category = ?, merchant_enc = ?, note_enc = ?, dedup_hash = ?, updated_at = ?
+     SET tx_type = ?, tx_date = ?, tx_time = ?, amount_sen = ?, reimbursed_sen = ?, wallet = ?, to_wallet = ?, goal_id = ?, category = ?, merchant_enc = ?, note_enc = ?, dedup_hash = ?, updated_at = ?
      WHERE id = ?`,
+    tx_type,
     input.tx_date,
     input.tx_time,
     input.amount_sen,
     reimbursed_sen,
     input.wallet,
+    to_wallet,
+    goal_id,
     input.category,
     merchant_enc,
     note_enc,
@@ -332,15 +576,18 @@ export async function updateTransaction(
     now,
     id
   );
-  await writeAudit(env, "update", "manual", id, `${input.wallet}:${input.category}:${input.amount_sen}`);
+  await writeAudit(env, "update", "manual", id, `${tx_type}:${input.wallet}:${input.category}:${input.amount_sen}`);
 
   return {
     id,
+    tx_type,
     tx_date: input.tx_date,
     tx_time: input.tx_time,
     amount_sen: input.amount_sen,
     reimbursed_sen,
     wallet: input.wallet,
+    to_wallet,
+    goal_id,
     category: input.category,
     merchant: input.merchant,
     note: input.note,
@@ -504,8 +751,12 @@ export async function markRecurringBillPaid(
   if (!bill) return null;
 
   const my = nowMY();
-  const txDate = month === my.month ? my.date : `${month}-${String(Math.min(bill.due_day, daysInMonth(month))).padStart(2, "0")}`;
+  const txDate =
+    month === my.month
+      ? my.date
+      : `${month}-${String(Math.min(bill.due_day, daysInMonth(month))).padStart(2, "0")}`;
   const saved = await insertTransaction(env, {
+    tx_type: "expense",
     tx_date: txDate,
     tx_time: my.time,
     amount_sen: bill.amount_sen,
@@ -532,51 +783,105 @@ export async function deleteRecurringBill(env: Env, id: string): Promise<boolean
 }
 
 export async function getInsights(env: Env, month: string) {
-  const [settings, wallets, category_budgets, bills, rows] = await Promise.all([
+  const [settings, wallets, goals, category_budgets, bills, rows] = await Promise.all([
     getSettings(env),
     listWallets(env),
+    listSavingsGoals(env),
     listCategoryBudgets(env),
     all(env, "SELECT amount_sen, active, last_paid_month FROM recurring_bills WHERE active = 1"),
     all(
       env,
-      "SELECT tx_date, amount_sen, reimbursed_sen, wallet, category FROM transactions WHERE tx_date LIKE ?",
+      "SELECT tx_date, COALESCE(tx_type, 'expense') AS tx_type, amount_sen, COALESCE(reimbursed_sen, 0) AS reimbursed_sen, wallet, category FROM transactions WHERE tx_date LIKE ?",
       `${month}-%`
     ),
   ]);
   const by_wallet: Record<string, number> = Object.fromEntries(wallets.map((w) => [w.id, 0]));
   const by_category: Record<string, number> = Object.fromEntries(CATEGORY_IDS.map((c) => [c, 0]));
+  const by_income_category: Record<string, number> = Object.fromEntries(INCOME_CATEGORY_IDS.map((c) => [c, 0]));
   const daily: Record<string, number> = {};
-  let total_sen = 0;
+  let expense_sen = 0;
+  let income_sen = 0;
+  let savings_sen = 0;
+  let transfer_sen = 0;
   let gross_sen = 0;
   let reimbursed_total_sen = 0;
 
   for (const r of rows) {
+    const type = String(r.tx_type);
     const gross = Number(r.amount_sen);
     const reimb = Number(r.reimbursed_sen ?? 0);
-    const net = netSen({ amount_sen: gross, reimbursed_sen: reimb });
-    gross_sen += gross;
-    reimbursed_total_sen += reimb;
-    total_sen += net;
-    by_wallet[r.wallet] = (by_wallet[r.wallet] ?? 0) + net;
-    by_category[r.category] = (by_category[r.category] ?? 0) + net;
-    daily[r.tx_date] = (daily[r.tx_date] ?? 0) + net;
+    if (type === "expense") {
+      const net = netSen({ amount_sen: gross, reimbursed_sen: reimb });
+      gross_sen += gross;
+      reimbursed_total_sen += reimb;
+      expense_sen += net;
+      by_wallet[r.wallet] = (by_wallet[r.wallet] ?? 0) + net;
+      by_category[r.category] = (by_category[r.category] ?? 0) + net;
+      daily[r.tx_date] = (daily[r.tx_date] ?? 0) + net;
+    } else if (type === "income") {
+      income_sen += gross;
+      by_income_category[r.category] = (by_income_category[r.category] ?? 0) + gross;
+    } else if (type === "savings") {
+      savings_sen += gross;
+    } else if (type === "transfer") {
+      transfer_sen += gross;
+    }
   }
+
+  const net_flow_sen = income_sen - expense_sen;
+  const savings_rate_pct = income_sen > 0 ? Math.round((Math.max(0, net_flow_sen) / income_sen) * 100) : 0;
 
   let upcoming_bills_sen = 0;
   for (const b of bills) {
     if (b.last_paid_month !== month) upcoming_bills_sen += Number(b.amount_sen);
   }
 
-  const pastMonths: Array<{ month: string; total_sen: number }> = [];
-  for (let i = 1; i <= 3; i++) {
+  // 6-month cash flow trend (oldest -> current selected month)
+  const cash_flow_months: Array<{
+    month: string;
+    income_sen: number;
+    expense_sen: number;
+    savings_sen: number;
+    net_flow_sen: number;
+  }> = [];
+  for (let i = 5; i >= 0; i--) {
     const pm = shiftMonth(month, -i);
+    if (pm === month) {
+      cash_flow_months.push({ month: pm, income_sen, expense_sen, savings_sen, net_flow_sen });
+      continue;
+    }
     const pr = await all(
       env,
-      "SELECT COALESCE(SUM(MAX(0, amount_sen - reimbursed_sen)), 0) AS total FROM transactions WHERE tx_date LIKE ?",
+      `SELECT
+        COALESCE(SUM(CASE WHEN COALESCE(tx_type, 'expense') = 'expense' THEN MAX(0, amount_sen - COALESCE(reimbursed_sen, 0)) ELSE 0 END), 0) AS expense_sen,
+        COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount_sen ELSE 0 END), 0) AS income_sen,
+        COALESCE(SUM(CASE WHEN tx_type = 'savings' THEN amount_sen ELSE 0 END), 0) AS savings_sen
+       FROM transactions WHERE tx_date LIKE ?`,
       `${pm}-%`
     );
-    pastMonths.push({ month: pm, total_sen: Number(pr[0]?.total ?? 0) });
+    const inc = Number(pr[0]?.income_sen ?? 0);
+    const exp = Number(pr[0]?.expense_sen ?? 0);
+    const sav = Number(pr[0]?.savings_sen ?? 0);
+    cash_flow_months.push({ month: pm, income_sen: inc, expense_sen: exp, savings_sen: sav, net_flow_sen: inc - exp });
   }
+
+  const pastMonths = cash_flow_months
+    .filter((m) => m.month !== month)
+    .slice(-3)
+    .reverse()
+    .map((m) => ({ month: m.month, total_sen: m.expense_sen }));
+
+  let spendable_sen = 0;
+  let savings_wealth_sen = 0;
+  for (const w of wallets) {
+    const bal = w.balance_sen ?? 0;
+    if ((w.account_group ?? "spendable") === "spendable") spendable_sen += bal;
+    else savings_wealth_sen += bal;
+  }
+  for (const g of goals) {
+    savings_wealth_sen += g.current_sen;
+  }
+  const net_worth_sen = spendable_sen + savings_wealth_sen;
 
   const now = nowMY();
   const totalDays = daysInMonth(month);
@@ -584,7 +889,16 @@ export async function getInsights(env: Env, month: string) {
 
   return {
     month,
-    total_sen,
+    total_sen: expense_sen,
+    expense_sen,
+    income_sen,
+    savings_sen,
+    transfer_sen,
+    net_flow_sen,
+    savings_rate_pct,
+    spendable_sen,
+    savings_wealth_sen,
+    net_worth_sen,
     gross_sen,
     reimbursed_total_sen,
     budget_sen: settings.monthly_budget_sen,
@@ -594,7 +908,9 @@ export async function getInsights(env: Env, month: string) {
     days_left: daysLeft,
     by_wallet,
     by_category,
+    by_income_category,
     daily,
     past_months: pastMonths,
+    cash_flow_months,
   };
 }

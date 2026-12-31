@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   WALLETS,
   applyMerchantRules,
+  classifyNotification,
   inferCategory,
   inferWalletFromCard,
   isDate,
@@ -9,6 +10,7 @@ import {
   isMonth,
   isTime,
   netSen,
+  parseCurrencyAmountToMyrSen,
   parseExpenseText,
   parseRmToSen,
   resolveCategoryId,
@@ -16,6 +18,7 @@ import {
   safeCsvCell,
   stripPii,
   transactionsToCsv,
+  validateGoalInput,
   validateTransactionInput,
   validateWalletInput,
 } from "../src/core.ts";
@@ -166,11 +169,14 @@ describe("PII stripping & Malaysian parsers", () => {
     const csv = transactionsToCsv([
       {
         id: "tx_1",
+        tx_type: "expense",
         tx_date: "2026-12-24",
         tx_time: "12:00",
         amount_sen: 1250,
         reimbursed_sen: 0,
         wallet: "mae",
+        to_wallet: null,
+        goal_id: null,
         category: "food",
         merchant: "+EvilCorp",
         note: 'Quote "test"',
@@ -253,5 +259,56 @@ describe("PII stripping & Malaysian parsers", () => {
     expect(resolveCategoryId("🍜 Food & Drinks")).toBe("food");
     expect(resolveCategoryId("⛽ Transport & Petrol")).toBe("transport");
     expect(resolveCategoryId("bills")).toBe("bills");
+  });
+
+  it("uses positive-allowlist classification to block RM ads and detect income, reloads, and foreign currency", () => {
+    // Hard ads / promos WITH RM amounts MUST be blocked!
+    const ads = [
+      "TNG eWallet Borrow up to RM3,000 with GOpinjam today!",
+      "TNG eWallet Invest in GOinvest from RM10 only",
+      "TNG eWallet Insure your car from RM288/year with CarInsure",
+      "TNG eWallet Save RM10 on your next order",
+      "TNG eWallet Get RM50 off when you shop now",
+      "MAE Enjoy RM5 cashback on your ride",
+      "TNG eWallet Last chance for RM888! Get Soundbox Pocket for RM125 by 31 Dec",
+      "RHB Mobile Banking Random promo RM 200 waiting for you",
+      "TNG eWallet Share your feedback and get RM5 voucher",
+    ];
+    for (const ad of ads) {
+      expect(classifyNotification(ad).ok, `Should block ad: ${ad}`).toBe(false);
+    }
+
+    // Confirmed Income
+    expect(classifyNotification("RHB: Salary credited RM 4,500.00 into your account")).toEqual({
+      ok: true,
+      tx_type: "income",
+    });
+    expect(classifyNotification("MAE: You received RM 50.00 from Ali")).toEqual({
+      ok: true,
+      tx_type: "income",
+    });
+
+    // Confirmed Reload / Transfer
+    expect(classifyNotification("TNG eWallet: Reload successful RM 100.00 into your eWallet")).toEqual({
+      ok: true,
+      tx_type: "transfer",
+    });
+
+    // Foreign currency alert (like real Bank Islam TikTok alert from Dec 29)
+    const usdAlert =
+      "BIMB Mobile Bank Islam Card Alert YOU HAVE PERFORMED A TRANSACTION OF USD1.10 AT TIKTOK PAYLATER SELLER-MY.TI ON 29 DEC";
+    expect(classifyNotification(usdAlert)).toEqual({ ok: true, tx_type: "expense" });
+    const parsedUsd = parseExpenseText(usdAlert, { date: "2026-12-29", time: "15:03", month: "2026-12" });
+    expect(parsedUsd).not.toBeNull();
+    expect(parsedUsd!.amount_sen).toBe(490); // 1.10 * 4.45 = 4.895 -> 490 sen
+    expect(parsedUsd!.note).toContain("Orig: USD 1.10");
+
+    const sgd = parseCurrencyAmountToMyrSen("SGD 10.00");
+    expect(sgd?.currency).toBe("SGD");
+    expect(sgd?.amount_sen).toBe(3320);
+
+    // Goal validation
+    expect(validateGoalInput({ name: "Emergency Fund", target_sen: 1500000, kind: "emergency" }).ok).toBe(true);
+    expect(validateGoalInput({ name: "", target_sen: 1000 }).ok).toBe(false);
   });
 });
