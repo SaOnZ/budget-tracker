@@ -417,6 +417,12 @@ export function isLikelySpendingNotification(
     );
   if (isIncomingOrReload) return { ok: false, reason: "Incoming, refund, or reload" };
 
+  const isDeclined =
+    /\b(declined|unsuccessful|failed|insufficient balance|insufficient funds|rejected|cancelled|canceled)\b/i.test(
+      cleaned
+    );
+  if (isDeclined) return { ok: false, reason: "Declined or failed transaction" };
+
   return { ok: true };
 }
 
@@ -461,7 +467,7 @@ export function parseExpenseText(
       .map((l) => l.trim())
       .filter((l) => l.length >= 2);
     const ignoreLine =
-      /^(payment successful|successful|completed|duitnow|duitnow qr|qr pay|touch\s*['’]?\s*n\s*go|tng\s*ewallet|mae|maybank|rhb|bank islam|bimb|done|share|receipt|date|time|ref|reference|status|transaction|amount|total|paid from|from|e-?wallet|balance|thank you|go\s*rewards|wallet|method|details|id)$/i;
+      /^(payment successful|successful|completed|duitnow|duitnow qr|qr pay|touch\s*['’]?\s*n\s*go|tng\s*ewallet|mae|maybank|maybank2u|rhb|rhb\s*bank|rhb\s*mobile\s*banking|rhb\s*debit|rhb\s*bank\s*debit|rhb\s*credit|bank\s*islam|bank\s*islam\s*card\s*alert|bimb|bimb\s*mobile|apple\s*wallet|apple\s*pay|card\s*alert|debit\s*card|credit\s*card|approved|authorised|authorized|done|share|receipt|date|time|ref|reference|status|transaction|amount|total|paid from|from|e-?wallet|balance|thank you|go\s*rewards|wallet|method|details|id)$/i;
 
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
@@ -469,6 +475,18 @@ export function parseExpenseText(
       if (inlineLabel && !/^(rm|myr)\s*\d/i.test(inlineLabel[1]) && !ignoreLine.test(inlineLabel[1].trim())) {
         merchant = inlineLabel[1].trim();
         break;
+      }
+      if (/(?:rm|myr)\s*\d/i.test(l)) {
+        const inlineAt = l.match(/\b(?:at|to|di)\s+(.{2,80})$/i);
+        if (inlineAt) {
+          const candidate = inlineAt[1]
+            .replace(/\s+\b(?:with|using|via|on|from)\b.*$/i, "")
+            .trim();
+          if (candidate.length >= 2 && !/^(rm|myr)\s*\d/i.test(candidate) && !ignoreLine.test(candidate)) {
+            merchant = candidate;
+            break;
+          }
+        }
       }
       if (/^(?:paid to|pay to|merchant|recipient|transfer to|to)$/i.test(l) && lines[i + 1]) {
         const next = lines[i + 1].trim();
