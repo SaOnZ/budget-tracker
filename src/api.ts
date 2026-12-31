@@ -3,16 +3,36 @@ import type {
   CategoryId,
   MerchantRule,
   RecurringBill,
+  SavingsGoal,
+  SavingsGoalInput,
   Transaction,
   TransactionInput,
+  TxType,
   WalletDef,
   WalletId,
   WalletInput,
 } from "./core.ts";
 
+export interface CashFlowMonth {
+  month: string;
+  income_sen: number;
+  expense_sen: number;
+  savings_sen: number;
+  net_flow_sen: number;
+}
+
 export interface InsightsData {
   month: string;
   total_sen: number;
+  expense_sen: number;
+  income_sen: number;
+  savings_sen: number;
+  transfer_sen: number;
+  net_flow_sen: number;
+  savings_rate_pct: number;
+  spendable_sen: number;
+  savings_wealth_sen: number;
+  net_worth_sen: number;
   gross_sen: number;
   reimbursed_total_sen: number;
   budget_sen: number;
@@ -22,13 +42,17 @@ export interface InsightsData {
   days_left: number;
   by_wallet: Record<string, number>;
   by_category: Record<string, number>;
+  by_income_category: Record<string, number>;
   daily: Record<string, number>;
   past_months: Array<{ month: string; total_sen: number }>;
+  cash_flow_months: CashFlowMonth[];
 }
 
 export interface SettingsData {
   monthly_budget_sen: number;
   ai_confirm_write: boolean;
+  auto_log_income: boolean;
+  auto_log_transfers: boolean;
 }
 
 export interface ApiTokenItem {
@@ -101,10 +125,26 @@ export const api = {
   listWallets: () => req<WalletDef[]>("/api/wallets"),
   createWallet: (wallet: WalletInput) =>
     req<WalletDef>("/api/wallets", { method: "POST", body: JSON.stringify(wallet) }),
+  reconcileWallet: (id: string, actual_balance_sen: number) =>
+    req<WalletDef>(`/api/wallets/${encodeURIComponent(id)}/reconcile`, {
+      method: "POST",
+      body: JSON.stringify({ actual_balance_sen }),
+    }),
   deleteWallet: (id: string) =>
     req<{ ok: boolean }>(`/api/wallets/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
-  listTx: (month: string) => req<Transaction[]>(`/api/transactions?month=${encodeURIComponent(month)}`),
+  listGoals: () => req<SavingsGoal[]>("/api/goals"),
+  createGoal: (goal: SavingsGoalInput) =>
+    req<SavingsGoal>("/api/goals", { method: "POST", body: JSON.stringify(goal) }),
+  updateGoal: (id: string, goal: SavingsGoalInput) =>
+    req<SavingsGoal>(`/api/goals/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(goal) }),
+  deleteGoal: (id: string) =>
+    req<{ ok: boolean }>(`/api/goals/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listTx: (month: string, txType?: TxType) =>
+    req<Transaction[]>(
+      `/api/transactions?month=${encodeURIComponent(month)}${txType ? `&tx_type=${encodeURIComponent(txType)}` : ""}`
+    ),
   createTx: (tx: TransactionInput) => req<Transaction>("/api/transactions", { method: "POST", body: JSON.stringify(tx) }),
   updateTx: (id: string, tx: TransactionInput) =>
     req<Transaction>(`/api/transactions/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(tx) }),
@@ -142,7 +182,7 @@ export const api = {
   revokeToken: (id: string) => req<{ ok: boolean }>(`/api/tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
   auditLogs: () => req<AuditItem[]>("/api/audit?limit=25"),
 
-  aiExtract: (input: { image?: string; text?: string }) =>
+  aiExtract: (input: { image?: string; text?: string; tx_type?: TxType }) =>
     req<{ draft: TransactionInput; provider: string }>("/api/ai/extract", { method: "POST", body: JSON.stringify(input) }),
   aiChat: (message: string, month: string) =>
     req<{ reply: string; proposal: TransactionInput | null; provider: string }>("/api/ai/chat", {

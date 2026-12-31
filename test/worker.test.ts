@@ -341,7 +341,7 @@ describe("write-only webhooks & deduplication", () => {
     ).json();
     expect(tngRewards).toMatchObject({ ok: true, ignored: false, saved: true, duplicate: false });
 
-    // Incoming transfer -> HTTP 200 ignored, no row written
+    // Incoming transfer -> V2 auto-logs as tx_type='income' with Income summary!
     const incoming: any = await (
       await req(
         "/api/webhook/notification",
@@ -351,8 +351,8 @@ describe("write-only webhooks & deduplication", () => {
         ""
       )
     ).json();
-    expect(incoming).toMatchObject({ ok: true, ignored: true, saved: false });
-    expect("summary" in incoming).toBe(false);
+    expect(incoming).toMatchObject({ ok: true, ignored: false, saved: true, tx_type: "income" });
+    expect(incoming.summary).toContain("Income +RM 50.00");
 
     // Real spending notification -> logged with source 'notification' and summary
     const real: any = await (
@@ -472,8 +472,9 @@ describe("write-only webhooks & deduplication", () => {
     expect("summary" in declined).toBe(false);
 
     const list: any = await (await req("/api/transactions?month=2026-12")).json();
-    expect(list).toHaveLength(4);
-    expect(list.some((t: any) => t.source === "notification" && t.wallet === "mae")).toBe(true);
+    expect(list).toHaveLength(5);
+    expect(list.some((t: any) => t.source === "notification" && t.tx_type === "income" && t.amount_sen === 5000)).toBe(true);
+    expect(list.some((t: any) => t.source === "notification" && t.wallet === "mae" && t.tx_type === "expense")).toBe(true);
     expect(list.some((t: any) => t.source === "notification" && t.wallet === "tng" && t.amount_sen === 1250)).toBe(true);
     expect(list.some((t: any) => t.source === "notification" && t.wallet === "rhb" && t.category === "food" && t.amount_sen === 1290)).toBe(true);
   });
@@ -735,5 +736,129 @@ describe("AI fallback & MCP scopes", () => {
     expect(realWrite.result.content[0].text).toContain('"ok": true');
     const saved: any = await (await req("/api/transactions?month=2026-12")).json();
     expect(saved[0].source).toBe("mcp");
+  });
+});
+
+describe("V2 money flow, balances, goals, FX & strict ad blocker", () => {
+  it("blocks RM ads, auto-logs income/reload/FX, tracks live balances, goals, net worth & reconcile", async () => {
+    const tok: any = await (
+      await req("/api/tokens", "POST", { label: "AlertsV2", scope: "webhook_write" })
+    ).json();
+    const auth = { authorization: `Bearer ${tok.token}` };
+
+    // GOpinjam RM 3,000 ad MUST be ignored silently
+    const ad: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        { app: "TNG eWallet", title: "GOpinjam", body: "Borrow up to RM3,000 with GOpinjam today!" },
+        auth,
+        ""
+      )
+    ).json();
+    expect(ad).toMatchObject({ ok: true, ignored: true, saved: false });
+    expect("summary" in ad).toBe(false);
+
+    // Reload notification auto-logged as neutral transfer
+    const reload: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        { app: "TNG eWallet", title: "Reload", body: "Reload successful RM 100.00 into your TNG eWallet" },
+        auth,
+        ""
+      )
+    ).json();
+    expect(reload).toMatchObject({ ok: true, ignored: false, saved: true, tx_type: "transfer" });
+
+    // Salary income
+    const salary: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        {
+          app: "RHB Mobile",
+          title: "Salary",
+          body: "Salary credited RM 4,500.00 into your RHB account",
+          timestamp: "2026-12-27T09:00:00+08:00",
+        },
+        auth,
+        ""
+      )
+    ).json();
+    expect(salary).toMatchObject({ ok: true, ignored: false, saved: true, tx_type: "income" });
+
+    // Foreign currency alert (USD 1.10 -> RM 4.90 with Orig note)
+    const usdRes: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        {
+          app: "BIMB Mobile",
+          title: "Bank Islam Card Alert",
+          body: "YOU HAVE PERFORMED A TRANSACTION OF USD1.10 AT TIKTOK PAYLATER SELLER-MY.TI ON 29 DEC",
+          timestamp: "2026-12-29T15:03:00+08:00",
+        },
+        auth,
+        ""
+      )
+    ).json();
+    expect(usdRes).toMatchObject({ ok: true, ignored: false, saved: true, tx_type: "expense" });
+
+    // Create encrypted savings goal & top up RM 500 from RHB
+    const goal: any = await (
+      await req("/api/goals", "POST", {
+        name: "Emergency Fund",
+        icon: "🛡️",
+        kind: "emergency",
+        target_sen: 1500000,
+        opening_sen: 100000,
+        monthly_plan_sen: 50000,
+      })
+    ).json();
+    const rawGoal = dbRef.raw.prepare("SELECT name_enc FROM savings_goals WHERE id = ?").get(goal.id) as any;
+    expect(rawGoal.name_enc).toMatch(/^v1:/);
+    expect(rawGoal.name_enc).not.toContain("Emergency Fund");
+
+    await req("/api/transactions", "POST", {
+      tx_type: "savings",
+      tx_date: "2026-12-28",
+      tx_time: "10:00",
+      amount_sen: 50000,
+      wallet: "rhb",
+      goal_id: goal.id,
+      category: "savings",
+      merchant: "Emergency Fund",
+      note: "",
+    });
+
+    const goalsAfter: any[] = await (await req("/api/goals")).json();
+    expect(goalsAfter[0].current_sen).toBe(150000);
+
+    // Insights verify Cash Flow, Neutral Transfer, 6-month trend & Net Worth
+    const ins: any = await (await req("/api/insights?month=2026-12")).json();
+    expect(ins.income_sen).toBe(450000);
+    expect(ins.expense_sen).toBe(490);
+    expect(ins.transfer_sen).toBe(10000);
+    expect(ins.savings_sen).toBe(50000);
+    expect(ins.net_flow_sen).toBe(449510);
+    expect(ins.cash_flow_months).toHaveLength(6);
+
+    // Reconcile TNG wallet to RM 250.00 -> must NOT distort income/expense cash flow!
+    const rec: any = await (
+      await req("/api/wallets/tng/reconcile", "POST", { actual_balance_sen: 25000 })
+    ).json();
+    expect(rec.balance_sen).toBe(25000);
+    const insAfterRec: any = await (await req("/api/insights?month=2026-12")).json();
+    expect(insAfterRec.income_sen).toBe(450000);
+    expect(insAfterRec.expense_sen).toBe(490);
+
+    // AI chat knows net worth & proposes transfer
+    const aiNw: any = await (await req("/api/ai/chat", "POST", { message: "What's my net worth?", month: "2026-12" })).json();
+    expect(aiNw.reply).toContain("Net worth");
+    const aiTrf: any = await (
+      await req("/api/ai/chat", "POST", { message: "Transfer RM 200 rhb to tng", month: "2026-12" })
+    ).json();
+    expect(aiTrf.proposal).toMatchObject({ tx_type: "transfer", amount_sen: 20000, wallet: "rhb", to_wallet: "tng" });
   });
 });

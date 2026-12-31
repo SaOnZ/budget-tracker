@@ -1790,3 +1790,345 @@ details[open] summary::after {
     transition: none !important;
   }
 }
+
+
+/* =====================================================
+   DuitLog V2 — Money Flow, Savings, Center '+' Dock
+   ===================================================== */
+:root {
+  --inc: #059669;
+  --inc-bg: rgba(5, 150, 105, 0.12);
+  --exp: #dc2626;
+  --exp-bg: rgba(220, 38, 38, 0.1);
+  --trf: #2563eb;
+  --trf-bg: rgba(37, 99, 235, 0.1);
+  --sav: #b45309;
+  --sav-bg: rgba(245, 158, 11, 0.14);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --inc: #34d399;
+    --inc-bg: rgba(52, 211, 153, 0.14);
+    --exp: #f87171;
+    --exp-bg: rgba(248, 113, 113, 0.14);
+    --trf: #60a5fa;
+    --trf-bg: rgba(96, 165, 250, 0.14);
+    --sav: #fbbf24;
+    --sav-bg: rgba(251, 191, 36, 0.14);
+  }
+}
+
+/* 5-slot Bottom Navigation Dock with Elevated Center '+' */
+nav.bottom-nav.v2-dock {
+  display: block;
+  padding: 6px 8px calc(10px + env(safe-area-inset-bottom));
+}
+nav.bottom-nav.v2-dock .dock-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 62px 1fr 1fr;
+  align-items: center;
+  gap: 2px;
+}
+nav.bottom-nav.v2-dock .dock-tab {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 46px;
+  border: none;
+  background: transparent;
+  color: var(--mute);
+  font-size: 10.5px;
+  font-weight: 700;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: color 0.16s, background 0.16s;
+}
+nav.bottom-nav.v2-dock .dock-tab span {
+  font-size: 19px;
+  line-height: 1;
+}
+nav.bottom-nav.v2-dock .dock-tab.on {
+  color: var(--acc);
+  background: var(--soft);
+}
+nav.bottom-nav.v2-dock .dock-plus {
+  width: 50px;
+  height: 50px;
+  border-radius: 17px;
+  border: 3px solid var(--bg);
+  background: linear-gradient(135deg, #0d9488, #0284c7);
+  color: #ffffff;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: -18px auto 0;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(13, 148, 136, 0.42);
+}
+
+/* Dual-mode Hero Card */
+.hero.nw-hero {
+  background: linear-gradient(135deg, #0f172a 0%, #0f766e 58%, #1d4ed8 100%);
+}
+.hero-flow-amt {
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.08;
+  margin: 8px 0 3px;
+}
+.hero-flow-sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.82);
+}
+.hero-tri {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+.hero-tri > div {
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 13px;
+  padding: 8px 8px;
+  text-align: center;
+}
+.hero-tri small {
+  display: block;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.74);
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.hero-tri b {
+  font-size: 12.5px;
+  font-weight: 800;
+}
+.hero-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+.seg-on-hero {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 11px;
+  padding: 2px;
+  gap: 2px;
+  width: 178px;
+}
+.seg-on-hero button {
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.76);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 6px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.seg-on-hero button.on {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+/* Horizontal Wallet Balance Strip */
+.wallet-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0 6px;
+  scrollbar-width: none;
+}
+.wallet-strip::-webkit-scrollbar {
+  display: none;
+}
+.wchip {
+  flex-shrink: 0;
+  min-width: 116px;
+  text-align: left;
+  background: var(--card);
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+  padding: 9px 11px;
+  cursor: pointer;
+  color: var(--ink);
+  transition: border-color 0.16s, background 0.16s;
+}
+.wchip.on {
+  border-color: var(--acc);
+  background: var(--soft);
+}
+.wchip .wbal {
+  display: block;
+  font-size: 14px;
+  font-weight: 800;
+  margin-top: 4px;
+}
+
+/* Semantic TxType Styles */
+.tx-ico.income { background: var(--inc-bg); }
+.tx-ico.transfer { background: var(--trf-bg); }
+.tx-ico.savings { background: var(--sav-bg); }
+.tx-amt.income { color: var(--inc); }
+.tx-amt.transfer { color: var(--trf); }
+.tx-amt.savings { color: var(--sav); }
+.tag.inc { color: var(--inc); background: var(--inc-bg); }
+.tag.trf { color: var(--trf); background: var(--trf-bg); }
+.tag.sav { color: var(--sav); background: var(--sav-bg); }
+
+/* 6-Month Cash Flow Paired Bar Chart */
+.cf-chart {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+  align-items: end;
+  height: 120px;
+  margin-top: 8px;
+}
+.cf-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 100%;
+  padding: 4px 2px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.cf-col.on { background: var(--soft); }
+.cf-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 88px;
+}
+.cf-b {
+  width: 10px;
+  border-radius: 4px 4px 2px 2px;
+  min-height: 4px;
+  transition: height 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.cf-b.in { background: var(--inc); }
+.cf-b.out { background: var(--exp); }
+.cf-lbl { font-size: 10px; font-weight: 700; color: var(--mute); }
+.cf-col.on .cf-lbl { color: var(--acc); }
+
+/* Net Worth Split Bar */
+.split-bar {
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+  margin: 10px 0 6px;
+  background: rgba(0, 0, 0, 0.28);
+}
+.split-bar i { display: block; height: 100%; transition: width 0.35s ease; }
+
+/* Savings Goal Cards */
+.goal-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+}
+.goal-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.goal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.goal-ring {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  cursor: pointer;
+}
+.goal-ring svg {
+  width: 42px;
+  height: 42px;
+  transform: rotate(-90deg);
+}
+.goal-ring span {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+}
+.goal-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--sav-bg);
+  color: var(--sav);
+}
+.goal-name { font-size: 12.5px; font-weight: 800; line-height: 1.2; }
+.goal-amt { font-size: 14px; font-weight: 800; }
+
+/* Callout Badges in Add Sheet */
+.callout {
+  border-radius: 12px;
+  padding: 9px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-top: 10px;
+}
+.callout.inc { background: var(--inc-bg); color: var(--inc); }
+.callout.trf { background: var(--trf-bg); color: var(--trf); }
+.callout.sav { background: var(--sav-bg); color: var(--sav); }
+
+/* Swap Wallet Button */
+.swap-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--acc);
+  font-size: 15px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 8px auto 0;
+  cursor: pointer;
+}
+
+/* Sticky Sheet Save Footer */
+.sheet-sticky-foot {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  margin: 12px -16px -14px;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom));
+  z-index: 5;
+}

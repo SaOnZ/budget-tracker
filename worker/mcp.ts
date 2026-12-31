@@ -1,5 +1,7 @@
 import {
   CATEGORY_IDS,
+  INCOME_CATEGORY_IDS,
+  TX_TYPES,
   isMonth,
   nowMY,
   parseRmToSen,
@@ -9,14 +11,16 @@ import {
 } from "../src/core.ts";
 import { verifyApiToken } from "./auth.ts";
 import type { Env } from "./index.ts";
-import { getInsights, insertTransaction, listTransactions, listWallets } from "./store.ts";
+import { getInsights, insertTransaction, listSavingsGoals, listTransactions, listWallets } from "./store.ts";
 
 function buildToolDefs(wallets: WalletDef[]) {
   const walletIds = wallets.map((w) => w.id);
+  const allCats = [...CATEGORY_IDS, ...INCOME_CATEGORY_IDS, "transfer", "savings"];
   return [
     {
       name: "get_spending_summary",
-      description: "Get monthly spending total, budget limit, wallet breakdown, and category breakdown (in MYR / sen).",
+      description:
+        "Get monthly cash flow summary (income, expense, savings, net flow, savings rate), net worth, wallet balances, and savings goals (MYR).",
       inputSchema: {
         type: "object",
         properties: {
@@ -26,28 +30,33 @@ function buildToolDefs(wallets: WalletDef[]) {
     },
     {
       name: "list_transactions",
-      description: "List decrypted spending transactions with optional filters.",
+      description: "List decrypted transactions (expenses, income, transfers, savings) with optional filters.",
       inputSchema: {
         type: "object",
         properties: {
           month: { type: "string", description: "Month in YYYY-MM format." },
+          tx_type: { type: "string", enum: TX_TYPES },
           wallet: { type: "string", enum: walletIds },
-          category: { type: "string", enum: CATEGORY_IDS },
+          category: { type: "string", enum: allCats },
           limit: { type: "number", minimum: 1, maximum: 100 },
         },
       },
     },
     {
       name: "log_spending",
-      description: "Record a new spending transaction. Requires mcp_readwrite scope. Pass dry_run=true to preview without saving.",
+      description:
+        "Record a transaction (defaults to expense; also supports income, transfer, savings). Requires mcp_readwrite scope. Pass dry_run=true to preview without saving.",
       inputSchema: {
         type: "object",
         required: ["amount_rm", "merchant", "wallet", "category"],
         properties: {
+          tx_type: { type: "string", enum: TX_TYPES, description: "Defaults to 'expense'." },
           amount_rm: { type: "number", description: "Amount in RM (e.g. 16.50)." },
           merchant: { type: "string", description: "Merchant or description." },
           wallet: { type: "string", enum: walletIds },
-          category: { type: "string", enum: CATEGORY_IDS },
+          to_wallet: { type: "string", enum: walletIds, description: "Required when tx_type='transfer'." },
+          goal_id: { type: "string", description: "Optional goal ID when tx_type='savings'." },
+          category: { type: "string", enum: allCats },
           tx_date: { type: "string", description: "YYYY-MM-DD (defaults to today in Malaysia)." },
           tx_time: { type: "string", description: "HH:MM (defaults to current Malaysia time)." },
           note: { type: "string" },
@@ -88,7 +97,7 @@ export async function handleMcp(request: Request, env: Env, bodyText: string): P
     return rpc(id, {
       protocolVersion: "2024-11-05",
       capabilities: { tools: {} },
-      serverInfo: { name: "duitlog-mcp", version: "1.0.0" },
+      serverInfo: { name: "duitlog-mcp", version: "2.0.0" },
     });
   }
   if (method === "tools/list") {
@@ -104,22 +113,59 @@ export async function handleMcp(request: Request, env: Env, bodyText: string): P
 
     if (name === "get_spending_summary") {
       const month = isMonth(args.month) ? args.month : now.month;
-      const summary = await getInsights(env, month);
+      const [summary, wallets, goals] = await Promise.all([
+        getInsights(env, month),
+        listWallets(env),
+        listSavingsGoals(env),
+      ]);
       return rpc(id, {
-        content: [{ type: "text", text: JSON.stringify({ ...summary, formatted_total: rm(summary.total_sen), formatted_budget: rm(summary.budget_sen) }, null, 2) }],
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                ...summary,
+                wallets: wallets.map((w) => ({ id: w.id, name: w.name, balance_rm: Number(((w.balance_sen ?? 0) / 100).toFixed(2)) })),
+                goals: goals.map((g) => ({
+                  id: g.id,
+                  name: g.name,
+                  kind: g.kind,
+                  current_rm: Number((g.current_sen / 100).toFixed(2)),
+                  target_rm: Number((g.target_sen / 100).toFixed(2)),
+                })),
+                formatted_total: rm(summary.total_sen),
+                formatted_income: rm(summary.income_sen),
+                formatted_net_flow: rm(summary.net_flow_sen),
+                formatted_net_worth: rm(summary.net_worth_sen),
+                formatted_budget: rm(summary.budget_sen),
+              },
+              null,
+              2
+            ),
+          },
+        ],
       });
     }
 
     if (name === "list_transactions") {
       const month = isMonth(args.month) ? args.month : now.month;
       const limit = Math.min(100, Math.max(1, Number(args.limit) || 30));
-      const list = await listTransactions(env, { month, wallet: args.wallet, category: args.category, limit });
+      const list = await listTransactions(env, {
+        month,
+        tx_type: args.tx_type,
+        wallet: args.wallet,
+        category: args.category,
+        limit,
+      });
       const clean = list.map((t) => ({
         id: t.id,
+        tx_type: t.tx_type ?? "expense",
         tx_date: t.tx_date,
         tx_time: t.tx_time,
         amount_rm: Number((t.amount_sen / 100).toFixed(2)),
         wallet: t.wallet,
+        to_wallet: t.to_wallet,
+        goal_id: t.goal_id,
         category: t.category,
         merchant: t.merchant,
         note: t.note,
@@ -136,9 +182,12 @@ export async function handleMcp(request: Request, env: Env, bodyText: string): P
       const walletIds = wallets.map((w) => w.id);
       const validated = validateTransactionInput(
         {
+          tx_type: args.tx_type ?? "expense",
           amount_sen: parseRmToSen(args.amount_rm),
           merchant: args.merchant,
           wallet: args.wallet,
+          to_wallet: args.to_wallet,
+          goal_id: args.goal_id,
           category: args.category,
           tx_date: args.tx_date ?? now.date,
           tx_time: args.tx_time ?? now.time,

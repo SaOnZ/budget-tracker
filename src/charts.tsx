@@ -1,5 +1,6 @@
 import { useRef, type PointerEvent } from "react";
-import { rm } from "./core.ts";
+import type { CashFlowMonth } from "./api.ts";
+import { formatMonthLabel, rm } from "./core.ts";
 import { AnimatedRm } from "./motion.tsx";
 
 export interface DayPoint {
@@ -41,6 +42,62 @@ export function BudgetRing({
           {pct}% of {rm(budgetSen).replace(".00", "")}
         </span>
       </div>
+    </div>
+  );
+}
+
+export function CashFlowChart({
+  months,
+  selectedMonth,
+  onSelect,
+}: {
+  months: CashFlowMonth[];
+  selectedMonth: string;
+  onSelect: (month: string) => void;
+}) {
+  const maxVal = Math.max(10000, ...months.map((m) => Math.max(m.income_sen, m.expense_sen)));
+  const picked = months.find((m) => m.month === selectedMonth) ?? months[months.length - 1];
+
+  return (
+    <div>
+      <div className="cf-chart" role="group" aria-label="6-month cash flow chart">
+        {months.map((m) => {
+          const shortLbl = formatMonthLabel(m.month).split(" ")[0];
+          const inH = m.income_sen > 0 ? Math.max(6, Math.round((m.income_sen / maxVal) * 86)) : 4;
+          const outH = m.expense_sen > 0 ? Math.max(6, Math.round((m.expense_sen / maxVal) * 86)) : 4;
+          const active = m.month === selectedMonth;
+          return (
+            <button
+              key={m.month}
+              type="button"
+              className={`cf-col ${active ? "on" : ""}`}
+              onClick={() => onSelect(m.month)}
+            >
+              <div className="cf-bars">
+                <div className="cf-b in" style={{ height: `${inH}px`, opacity: m.income_sen > 0 ? 1 : 0.2 }} />
+                <div className="cf-b out" style={{ height: `${outH}px`, opacity: m.expense_sen > 0 ? 0.92 : 0.2 }} />
+              </div>
+              <span className="cf-lbl">{shortLbl}</span>
+            </button>
+          );
+        })}
+      </div>
+      {picked && (
+        <div className="row small" style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--line)" }}>
+          <span>
+            <i className="wdot" style={{ background: "var(--inc)", marginRight: 4, verticalAlign: "middle" }} />
+            In: <b className="num">{rm(picked.income_sen)}</b>
+          </span>
+          <span>
+            <i className="wdot" style={{ background: "var(--exp)", marginRight: 4, verticalAlign: "middle" }} />
+            Out: <b className="num">{rm(picked.expense_sen)}</b>
+          </span>
+          <span className="num" style={{ fontWeight: 700, color: picked.net_flow_sen >= 0 ? "var(--inc)" : "var(--exp)" }}>
+            {picked.net_flow_sen >= 0 ? "+" : ""}
+            {rm(picked.net_flow_sen)}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

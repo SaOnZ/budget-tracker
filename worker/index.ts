@@ -1,27 +1,35 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import {
   CATEGORY_IDS,
+  FALLBACK_MYR_RATES,
+  INCOME_CATEGORY_IDS,
   MAX_AMOUNT_SEN,
+  SUPPORTED_FX_CODES,
+  TX_TYPES,
   applyMerchantRules,
+  classifyNotification,
   inferCategory,
+  inferIncomeCategory,
   inferWalletFromCard,
-  isLikelySpendingNotification,
   isMonth,
   nowMY,
+  parseCurrencyAmountToMyrSen,
   parseExpenseText,
   parseRmToSen,
   resolveCategoryId,
   rm,
   stripPii,
   transactionsToCsv,
+  validateGoalInput,
   validateTransactionInput,
   validateWalletInput,
   walletOf,
   type CategoryId,
   type TransactionInput,
+  type TxType,
   type WalletId,
 } from "../src/core.ts";
-import { chatWithBudget, extractExpense } from "./ai.ts";
+import { NotATransactionError, chatWithBudget, extractExpense } from "./ai.ts";
 import {
   VALID_SCOPES,
   checkWebhookRateLimit,
@@ -47,9 +55,11 @@ import {
 } from "./passkey.ts";
 import {
   createRecurringBill,
+  createSavingsGoal,
   createWallet,
   deleteMerchantRule,
   deleteRecurringBill,
+  deleteSavingsGoal,
   deleteTransaction,
   deleteWallet,
   getAuditLogs,
@@ -59,11 +69,14 @@ import {
   listCategoryBudgets,
   listMerchantRules,
   listRecurringBills,
+  listSavingsGoals,
   listTransactions,
   listWallets,
   markRecurringBillPaid,
+  reconcileWalletBalance,
   saveSettings,
   setCategoryBudget,
+  updateSavingsGoal,
   updateTransaction,
   upsertMerchantRule,
   writeAudit,
@@ -80,6 +93,39 @@ export type Env = {
   GROQ_MODEL?: string;
   FALLBACK_MODEL?: string;
 };
+
+let cachedFx: { rates: Record<string, number>; at: number } | null = null;
+
+async function getMyrFxRates(env: Env): Promise<Record<string, number>> {
+  // Never hit external FX API during local/Vitest runs without explicit AI keys
+  if (!env.AI && !env.GEMINI_API_KEY && !env.GROQ_API_KEY) {
+    return FALLBACK_MYR_RATES;
+  }
+  if (cachedFx && Date.now() - cachedFx.at < 24 * 60 * 60 * 1000) {
+    return cachedFx.rates;
+  }
+  try {
+    const res = await fetch("https://open.er-api.com/v6/latest/MYR", {
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return FALLBACK_MYR_RATES;
+    const data: any = await res.json();
+    if (data?.rates && typeof data.rates === "object") {
+      const myrRates: Record<string, number> = { ...FALLBACK_MYR_RATES };
+      for (const code of SUPPORTED_FX_CODES) {
+        const perMyr = Number(data.rates[code]);
+        if (Number.isFinite(perMyr) && perMyr > 0) {
+          myrRates[code] = 1 / perMyr;
+        }
+      }
+      cachedFx = { rates: myrRates, at: Date.now() };
+      return myrRates;
+    }
+  } catch {
+    /* fallback cleanly */
+  }
+  return FALLBACK_MYR_RATES;
+}
 
 const json = (data: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(data), {
@@ -98,63 +144,91 @@ async function readText(request: Request, limit: number): Promise<string | null>
   if (!request.body) return "";
   const decoder = new TextDecoder();
   let text = "";
-  let size = 0;
-  for await (const chunk of request.body as unknown as AsyncIterable<Uint8Array>) {
-    if ((size += chunk.length) > limit) return null;
-    text += decoder.decode(chunk, { stream: true });
+  let bytes = 0;
+  const reader = request.body.getReader();
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > limit) {
+      await reader.cancel();
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
   }
   return text + decoder.decode();
 }
 
-function parseTimestampToMY(raw: unknown) {
+async function readJson(request: Request, limit: number): Promise<any | null> {
+  const txt = await readText(request, limit);
+  if (txt === null) return Symbol.for("too_large");
+  if (!txt) return {};
+  try {
+    return JSON.parse(txt);
+  } catch {
+    return null;
+  }
+}
+
+function parseTimestampToMY(raw: unknown): { date: string; time: string; month: string } {
   if (typeof raw === "string" || typeof raw === "number") {
-    const dt = new Date(raw);
-    if (!Number.isNaN(dt.getTime())) return nowMY(dt);
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) return nowMY(d);
   }
   return nowMY();
 }
 
-async function handleWebhook(
-  kind: string,
-  request: Request,
-  env: Env,
-  ip: string
-): Promise<Response> {
-  if (!checkWebhookRateLimit(ip)) {
-    return json({ error: "Too many webhook requests. Try again later." }, 429);
-  }
-  const token = await verifyApiToken(env, request, ["webhook_write"]);
-  if (!token) return json({ error: "Invalid or missing write-only webhook token" }, 401);
+async function handleWebhook(kind: string, request: Request, env: Env, ip: string): Promise<Response> {
+  const tok = await verifyApiToken(env, request, ["webhook_write"]);
+  if (!tok) return json({ error: "Unauthorized webhook token" }, 401);
 
-  const limit = kind === "receipt" ? 3_000_000 : 64_000;
-  const text = await readText(request, limit);
-  if (text === null) return json({ error: "Payload too large" }, 413);
-  let body: any;
-  try {
-    body = text ? JSON.parse(text) : {};
-  } catch {
-    return bad("Invalid JSON");
+  if (!checkWebhookRateLimit(ip)) {
+    return json({ error: "Rate limited" }, 429);
   }
-  if (!body || typeof body !== "object") return bad();
+
+  const maxBytes = kind === "receipt" ? 5_000_000 : 32_000;
+  const body = await readJson(request, maxBytes);
+  if (body === Symbol.for("too_large")) return json({ error: "Payload too large" }, 413);
+  if (!body || typeof body !== "object") return bad("Invalid JSON");
 
   if (kind === "quick-log") {
-    const wallets = await listWallets(env);
-    const amount_sen = parseRmToSen(body.amount ?? body.amount_rm);
+    const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
+    const fxRates = await getMyrFxRates(env);
+    const tx_type: TxType = TX_TYPES.includes(body.tx_type) ? body.tx_type : "expense";
+    const fx = typeof body.amount === "string" ? parseCurrencyAmountToMyrSen(body.amount, fxRates) : null;
+    const amount_sen = fx?.amount_sen ?? parseRmToSen(body.amount ?? body.amount_rm ?? body.price);
+    if (!amount_sen || amount_sen <= 0 || amount_sen > MAX_AMOUNT_SEN) {
+      return bad("Amount is required");
+    }
     const merchant = typeof body.merchant === "string" ? body.merchant.trim().slice(0, 120) : "";
     const rawWallet = typeof body.wallet === "string" ? body.wallet.trim() : "";
-    const wallet = wallets.some((w) => w.id === rawWallet)
-      ? rawWallet
-      : inferWalletFromCard(rawWallet, wallets);
-    const category = resolveCategoryId(body.category, merchant);
+    const wallet =
+      wallets.some((w) => w.id === rawWallet) ? rawWallet : inferWalletFromCard(rawWallet, wallets);
+    const to_wallet =
+      tx_type === "transfer" && typeof body.to_wallet === "string" && wallets.some((w) => w.id === body.to_wallet)
+        ? body.to_wallet
+        : null;
+    const goal_id = tx_type === "savings" && typeof body.goal_id === "string" ? body.goal_id.trim() : null;
+    const category =
+      tx_type === "transfer"
+        ? "transfer"
+        : tx_type === "savings"
+        ? "savings"
+        : tx_type === "income"
+        ? (INCOME_CATEGORY_IDS.includes(body.category) ? body.category : inferIncomeCategory(merchant))
+        : resolveCategoryId(body.category, merchant);
     const my = parseTimestampToMY(body.timestamp);
     const note = typeof body.note === "string" && body.note.trim() ? body.note.trim().slice(0, 300) : "Quick Log";
 
     const validated = validateTransactionInput(
       {
+        tx_type,
         amount_sen,
         reimbursed_sen: 0,
-        merchant: merchant || "Quick Expense",
+        merchant: merchant || "Quick Entry",
         wallet,
+        to_wallet,
+        goal_id,
         category,
         tx_date: my.date,
         tx_time: my.time,
@@ -166,34 +240,40 @@ async function handleWebhook(
     );
     if (!validated.ok) return bad(validated.error);
 
-    const saved = await insertTransaction(env, validated.data, { deduplicate: false });
+    const saved = await insertTransaction(env, applyMerchantRules(validated.data, rules), { deduplicate: false });
     const wShort = walletOf(validated.data.wallet, wallets).short;
+    const sign = tx_type === "income" ? "+" : tx_type === "transfer" ? "⇄ " : "";
     return json({
       ok: true,
       id: saved.id,
-      summary: `Logged ${rm(validated.data.amount_sen)} • ${validated.data.merchant} (${wShort})`,
+      summary: `Logged ${sign}${rm(validated.data.amount_sen)} • ${validated.data.merchant} (${wShort})`,
     });
   }
 
   if (kind === "apple-pay") {
     const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
+    const fxRates = await getMyrFxRates(env);
     const rawMerchant = typeof body.merchant === "string" ? body.merchant.trim().slice(0, 120) : "";
     const card = typeof body.card_or_pass === "string" ? body.card_or_pass.trim() : "";
     const rawText = typeof body.text === "string" ? body.text.trim() : "";
     const my = parseTimestampToMY(body.timestamp);
 
-    let amount_sen = parseRmToSen(body.amount ?? body.amount_rm);
+    const rawAmtStr = String(body.amount ?? body.amount_rm ?? "");
+    const fx = parseCurrencyAmountToMyrSen(rawAmtStr, fxRates);
+    let amount_sen = fx?.amount_sen ?? parseRmToSen(body.amount ?? body.amount_rm);
+    let fxNote = fx && fx.currency !== "MYR" && fx.original_amount !== null ? `Orig: ${fx.currency} ${fx.original_amount.toFixed(2)}` : "";
     let merchant = rawMerchant;
     let wallet = inferWalletFromCard(card, wallets);
     let category = inferCategory(merchant);
 
     if (amount_sen <= 0) {
       const combined = [rawMerchant, card, rawText].filter(Boolean).join(" ").trim();
-      const parsed = combined ? parseExpenseText(combined, my, wallets) : null;
+      const parsed = combined ? parseExpenseText(combined, my, wallets, fxRates) : null;
       if (parsed && parsed.amount_sen > 0) {
         amount_sen = parsed.amount_sen;
         if (!merchant) merchant = parsed.merchant;
         if (!card) wallet = parsed.wallet;
+        if (parsed.note) fxNote = parsed.note;
         category = inferCategory(`${merchant} ${combined}`);
       }
     }
@@ -210,15 +290,17 @@ async function handleWebhook(
       return bad("Amount is required");
     }
 
+    const baseNote = card ? `Card: ${card.slice(0, 40)}` : "Apple Pay";
     const validated = validateTransactionInput(
       {
+        tx_type: "expense",
         amount_sen,
         merchant: merchant || "Apple Pay Purchase",
         wallet,
         category,
         tx_date: my.date,
         tx_time: my.time,
-        note: card ? `Card: ${card.slice(0, 40)}` : "Apple Pay",
+        note: fxNote ? `${baseNote} • ${fxNote}` : baseNote,
         source: "apple_pay",
       },
       "apple_pay",
@@ -246,12 +328,14 @@ async function handleWebhook(
     const noteText = typeof body.text === "string" ? body.text : "";
     if (!image && !noteText.trim()) return bad("Provide an image data URL or text");
     const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
+    const fxRates = await getMyrFxRates(env);
     try {
       const { draft, provider } = await extractExpense(env, {
         image,
         text: noteText,
         source: "duitnow_ai",
         wallets,
+        fxRates,
       });
       const withRules = applyMerchantRules(draft, rules);
       const saved = await insertTransaction(env, withRules, { deduplicate: true });
@@ -281,14 +365,29 @@ async function handleWebhook(
     const parts = [app, title, subtitle, notifBody || rawText].filter(Boolean);
     const combined = parts.join("\n").trim();
 
-    const check = isLikelySpendingNotification(combined);
+    const check = classifyNotification(combined);
     if (!check.ok) {
       const preview = stripPii(combined).replace(/\s+/g, " ").slice(0, 120);
       await writeAudit(env, "notif_ignored", "notification", null, `${check.reason}: ${preview}`);
       return json({ ok: true, ignored: true, saved: false, reason: check.reason });
     }
 
-    const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
+    const [settings, wallets, rules] = await Promise.all([
+      getSettings(env),
+      listWallets(env),
+      listMerchantRules(env),
+    ]);
+
+    if (check.tx_type === "income" && !settings.auto_log_income) {
+      await writeAudit(env, "notif_ignored", "notification", null, "Auto-log income disabled");
+      return json({ ok: true, ignored: true, saved: false, reason: "Auto-log income disabled" });
+    }
+    if (check.tx_type === "transfer" && !settings.auto_log_transfers) {
+      await writeAudit(env, "notif_ignored", "notification", null, "Auto-log transfers disabled");
+      return json({ ok: true, ignored: true, saved: false, reason: "Auto-log transfers disabled" });
+    }
+
+    const fxRates = await getMyrFxRates(env);
     const my = parseTimestampToMY(body.timestamp);
     let draft: TransactionInput | null = null;
     let provider = "local-parser";
@@ -296,46 +395,83 @@ async function handleWebhook(
       const extracted = await extractExpense(env, {
         text: combined,
         source: "notification",
+        tx_type: check.tx_type,
         wallets,
+        fxRates,
         fallbackNow: my,
       });
       draft = extracted.draft;
       provider = extracted.provider;
-    } catch {
-      draft = parseExpenseText(combined, my, wallets);
+    } catch (err) {
+      if (err instanceof NotATransactionError) {
+        const preview = stripPii(combined).replace(/\s+/g, " ").slice(0, 120);
+        await writeAudit(env, "notif_ignored", "notification", null, `AI veto (${err.message}): ${preview}`);
+        return json({ ok: true, ignored: true, saved: false, reason: err.message });
+      }
+      draft = parseExpenseText(combined, my, wallets, fxRates, check.tx_type);
       if (draft) draft.source = "notification";
     }
 
     if (!draft) {
       const preview = stripPii(combined).replace(/\s+/g, " ").slice(0, 120);
       await writeAudit(env, "notif_ignored", "notification", null, `Unparseable: ${preview}`);
-      return json({ ok: true, ignored: true, saved: false, reason: "Could not parse spending amount" });
+      return json({ ok: true, ignored: true, saved: false, reason: "Could not parse transaction amount" });
     }
 
-    // Use the exact notification delivery timestamp when supplied for accurate deduplication
+    draft.tx_type = check.tx_type;
     if (body.timestamp) {
       draft.tx_date = my.date;
       draft.tx_time = my.time;
     }
 
-    // Ensure bank app name/bundle ID helps disambiguate the wallet
     if (!wallets.some((w) => w.id === draft!.wallet)) {
       draft.wallet = inferWalletFromCard(`${app} ${combined}`, wallets);
     }
 
-    draft = applyMerchantRules(draft, rules);
+    if (check.tx_type === "transfer") {
+      // For reload alerts (e.g. "Reload successful RM 100 into TNG eWallet"), destination is the e-wallet
+      const targetWallet = inferWalletFromCard(`${app} ${combined}`, wallets);
+      const bankSource = wallets.find((w) => w.id !== targetWallet && w.kind === "bank")?.id
+        ?? wallets.find((w) => w.id !== targetWallet)?.id
+        ?? targetWallet;
+      if (targetWallet === bankSource) {
+        // Only 1 wallet exists — store as income instead of invalid self-transfer
+        draft.tx_type = "income";
+        draft.category = "gift";
+        draft.to_wallet = null;
+      } else {
+        draft.wallet = bankSource;
+        draft.to_wallet = targetWallet;
+        draft.category = "transfer";
+        draft.merchant = `${walletOf(bankSource, wallets).short} → ${walletOf(targetWallet, wallets).short} Reload`;
+      }
+    } else if (check.tx_type === "income") {
+      draft.category = inferIncomeCategory(`${draft.merchant} ${combined}`);
+      draft.to_wallet = null;
+    } else {
+      draft = applyMerchantRules(draft, rules);
+    }
+
     const saved = await insertTransaction(env, draft, { deduplicate: true });
     const wName = walletOf(draft.wallet, wallets).short;
     const resp: Record<string, unknown> = {
       ok: true,
       ignored: false,
+      tx_type: draft.tx_type,
       duplicate: saved.duplicate,
       saved: !saved.duplicate,
       id: saved.id,
       provider,
     };
     if (!saved.duplicate) {
-      resp.summary = `Logged ${rm(draft.amount_sen)} • ${draft.merchant} (${wName})`;
+      if (draft.tx_type === "income") {
+        resp.summary = `Income +${rm(draft.amount_sen)} • ${draft.merchant} (${wName})`;
+      } else if (draft.tx_type === "transfer" && draft.to_wallet) {
+        const toName = walletOf(draft.to_wallet, wallets).short;
+        resp.summary = `Transfer ${rm(draft.amount_sen)} • ${wName} → ${toName}`;
+      } else {
+        resp.summary = `Logged ${rm(draft.amount_sen)} • ${draft.merchant} (${wName})`;
+      }
     }
     return json(resp);
   }
@@ -346,16 +482,21 @@ async function handleWebhook(
     const combined = `${subject}\n${content}`.trim();
     if (!combined) return bad("Provide email subject or body");
     const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
+    const fxRates = await getMyrFxRates(env);
+    const classified = classifyNotification(combined);
+    const txType: TxType = classified.ok ? classified.tx_type : "expense";
     try {
       const { draft, provider } = await extractExpense(env, {
         text: combined,
         source: "email_sync",
+        tx_type: txType,
         wallets,
+        fxRates,
       });
       const saved = await insertTransaction(env, applyMerchantRules(draft, rules), { deduplicate: true });
       return json({ ok: true, duplicate: saved.duplicate, id: saved.id, provider });
     } catch {
-      const fallback = parseExpenseText(combined, parseTimestampToMY(body.timestamp), wallets);
+      const fallback = parseExpenseText(combined, parseTimestampToMY(body.timestamp), wallets, fxRates, txType);
       if (!fallback) return json({ error: "Could not parse bank alert email" }, 422);
       fallback.source = "email_sync";
       const saved = await insertTransaction(env, applyMerchantRules(fallback, rules), { deduplicate: true });
@@ -371,7 +512,6 @@ async function route(request: Request, env: Env): Promise<Response> {
   const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
   const method = request.method;
 
-  // Remote MCP endpoint (token-authenticated JSON-RPC 2.0)
   if (url.pathname === "/mcp") {
     if (method !== "POST") return json({ error: "Method not allowed" }, 405);
     const bodyText = await readText(request, 64_000);
@@ -384,67 +524,61 @@ async function route(request: Request, env: Env): Promise<Response> {
   const id = parts[3] ?? "";
   const sub = parts[4] ?? "";
 
-  // Write-only webhooks use scoped API tokens, never browser cookies
   if (resource === "webhook" && method === "POST") {
     return handleWebhook(id, request, env, ip);
   }
 
-  // CSRF check for cookie-authenticated mutations
   const origin = request.headers.get("origin");
   if (method !== "GET" && origin && origin !== url.origin) {
     return json({ error: "Forbidden" }, 403);
   }
 
-  // Public auth status endpoint
   if (resource === "auth" && id === "status" && method === "GET") {
     const [authenticated, passkeys] = await Promise.all([loggedIn(env, request), hasPasskeys(env)]);
     return json({ authenticated, hasPasskeys: passkeys });
   }
 
-  const isLogin = resource === "login" && method === "POST";
-  const isPasskeyLogin = resource === "passkeys" && id === "login" && method === "POST";
+  const maxBody = resource === "login" ? 1024 : resource === "ai" && id === "extract" ? 5_000_000 : 64_000;
+  const body = method === "GET" || method === "DELETE" ? {} : await readJson(request, maxBody);
+  if (body === Symbol.for("too_large")) return json({ error: "Too large" }, 413);
+  if (body === null) return bad("Invalid JSON");
 
-  if (!isLogin && !isPasskeyLogin && !(await loggedIn(env, request))) {
-    return json({ error: "Please log in" }, 401);
-  }
-
-  let body: any = {};
-  if (method === "POST" || method === "PUT") {
-    const limit = isLogin ? 1_000 : resource === "ai" ? 3_000_000 : 64_000;
-    const text = await readText(request, limit);
-    if (text === null) return json({ error: "Too large" }, 413);
-    try {
-      body = text ? JSON.parse(text) : {};
-    } catch {
-      return bad();
+  if (resource === "login" && method === "POST") {
+    if (typeof body.token !== "string") return bad("Token required");
+    const res = await login(env, ip, body.token);
+    if (res.status !== 200) {
+      return json(
+        { error: res.status === 429 ? "Too many login attempts. Try again later." : "Invalid master token" },
+        res.status
+      );
     }
-    if (!body || typeof body !== "object") return bad();
+    return json({ ok: true }, 200, { "set-cookie": res.cookie! });
   }
 
-  if (isLogin) {
-    const result = await login(env, ip, body.token);
-    if (result.status === 429) return json({ error: "Too many wrong attempts. Try again later." }, 429);
-    if (!result.cookie) return json({ error: "Wrong token" }, 401);
-    return json({ ok: true }, 200, { "set-cookie": result.cookie });
-  }
-
-  if (isPasskeyLogin && sub === "options") {
-    const opts = await startPasskeyLogin(env, request);
-    if (!opts) return json({ error: "No passkeys registered" }, 404);
-    return json(opts);
-  }
-
-  if (isPasskeyLogin && sub === "verify") {
-    try {
-      const res = await finishPasskeyLogin(env, request, String(body.challengeId ?? ""), body.response);
-      if (!res.ok) return json({ error: res.error }, 401);
-      return json({ ok: true }, 200, { "set-cookie": await createSession(env) });
-    } catch {
-      return json({ error: "Passkey authentication failed" }, 401);
+  if (resource === "passkeys" && id === "login" && method === "POST") {
+    if (sub === "options") {
+      try {
+        return json(await startPasskeyLogin(env, request));
+      } catch (err) {
+        return bad(`Passkey unavailable: ${String(err)}`);
+      }
+    }
+    if (sub === "verify") {
+      try {
+        const res = await finishPasskeyLogin(env, request, String(body.challengeId ?? ""), body.response);
+        if (!res.ok) return json({ error: res.error }, 401);
+        const cookie = await createSession(env);
+        return json({ ok: true }, 200, { "set-cookie": cookie });
+      } catch (err) {
+        return json({ error: `Passkey verification failed: ${String(err)}` }, 401);
+      }
     }
   }
 
-  // Authenticated routes
+  if (!(await loggedIn(env, request))) {
+    return json({ error: "Unauthorized" }, 401);
+  }
+
   if (resource === "logout" && method === "POST") {
     return json({ ok: true }, 200, { "set-cookie": await logout(env, request) });
   }
@@ -472,6 +606,24 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (method === "DELETE" && id) {
       const ok = await deletePasskey(env, id);
       return ok ? json({ ok: true }) : json({ error: "Not found" }, 404);
+    }
+  }
+
+  if (resource === "goals") {
+    if (method === "GET" && !id) return json(await listSavingsGoals(env));
+    if (method === "POST" && !id) {
+      const validated = validateGoalInput(body);
+      if (!validated.ok) return bad(validated.error);
+      return json(await createSavingsGoal(env, validated.data), 201);
+    }
+    if (method === "PUT" && id) {
+      const validated = validateGoalInput(body);
+      if (!validated.ok) return bad(validated.error);
+      const updated = await updateSavingsGoal(env, id, validated.data);
+      return updated ? json(updated) : json({ error: "Goal not found" }, 404);
+    }
+    if (method === "DELETE" && id) {
+      return (await deleteSavingsGoal(env, id)) ? json({ ok: true }) : json({ error: "Goal not found" }, 404);
     }
   }
 
@@ -537,6 +689,14 @@ async function route(request: Request, env: Env): Promise<Response> {
       if (!validated.ok) return bad(validated.error);
       return json(await createWallet(env, validated.data), 201);
     }
+    if (method === "POST" && id && sub === "reconcile") {
+      const actual = Number(body.actual_balance_sen);
+      if (!Number.isInteger(actual) || Math.abs(actual) > MAX_AMOUNT_SEN) {
+        return bad("Invalid balance amount");
+      }
+      const updated = await reconcileWalletBalance(env, id, actual);
+      return updated ? json(updated) : json({ error: "Wallet not found" }, 404);
+    }
     if (method === "DELETE" && id) {
       const res = await deleteWallet(env, id);
       if (!res.ok) return json({ error: res.error }, res.status);
@@ -550,7 +710,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       const month = monthParam && isMonth(monthParam) ? monthParam : undefined;
       const wallet = url.searchParams.get("wallet") ?? undefined;
       const category = url.searchParams.get("category") ?? undefined;
-      return json(await listTransactions(env, { month, wallet, category }));
+      const tx_type = url.searchParams.get("tx_type") ?? undefined;
+      return json(await listTransactions(env, { month, wallet, category, tx_type }));
     }
     if (method === "POST" && !id) {
       const wallets = await listWallets(env);
@@ -581,7 +742,12 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (resource === "settings") {
     if (method === "GET") return json(await getSettings(env));
     if (method === "PUT") {
-      const patch: { monthly_budget_sen?: number; ai_confirm_write?: boolean } = {};
+      const patch: Partial<{
+        monthly_budget_sen: number;
+        ai_confirm_write: boolean;
+        auto_log_income: boolean;
+        auto_log_transfers: boolean;
+      }> = {};
       if (body.monthly_budget_sen !== undefined) {
         const v = Number(body.monthly_budget_sen);
         if (!Number.isInteger(v) || v < 10_000 || v > 100_000_000) {
@@ -592,6 +758,14 @@ async function route(request: Request, env: Env): Promise<Response> {
       if (body.ai_confirm_write !== undefined) {
         if (typeof body.ai_confirm_write !== "boolean") return bad("ai_confirm_write must be boolean");
         patch.ai_confirm_write = body.ai_confirm_write;
+      }
+      if (body.auto_log_income !== undefined) {
+        if (typeof body.auto_log_income !== "boolean") return bad("auto_log_income must be boolean");
+        patch.auto_log_income = body.auto_log_income;
+      }
+      if (body.auto_log_transfers !== undefined) {
+        if (typeof body.auto_log_transfers !== "boolean") return bad("auto_log_transfers must be boolean");
+        patch.auto_log_transfers = body.auto_log_transfers;
       }
       return json(await saveSettings(env, patch));
     }
@@ -648,30 +822,40 @@ async function route(request: Request, env: Env): Promise<Response> {
       const text = typeof body.text === "string" ? body.text : "";
       if (!image && !text.trim()) return bad("Provide an image or description");
       const [wallets, rules] = await Promise.all([listWallets(env), listMerchantRules(env)]);
+      const fxRates = await getMyrFxRates(env);
+      const tx_type: TxType = TX_TYPES.includes(body.tx_type) ? body.tx_type : "expense";
       try {
         const res = await extractExpense(env, {
           image,
           text,
           source: image ? "receipt_ai" : "text_ai",
+          tx_type,
           wallets,
+          fxRates,
         });
         return json({ ...res, draft: applyMerchantRules(res.draft, rules) });
       } catch (err) {
         console.error("AI extract failed:", String(err));
-        return json({ error: "AI could not read this expense. Try manual entry." }, 502);
+        return json({ error: "AI could not read this transaction. Try manual entry." }, 502);
       }
     }
     if (id === "chat") {
       const message = typeof body.message === "string" ? body.message.trim() : "";
       if (!message) return bad("Message is required");
       const month = isMonth(body.month) ? body.month : nowMY().month;
-      const [summary, recentTx, wallets] = await Promise.all([
+      const [summary, recentTx, settings, wallets, goals] = await Promise.all([
         getInsights(env, month),
         listTransactions(env, { month, limit: 20 }),
+        getSettings(env),
         listWallets(env),
+        listSavingsGoals(env),
       ]);
-      const res = await chatWithBudget(env, { message, summary, recentTx, wallets });
-      return json(res);
+      const res = await chatWithBudget(env, { message, summary, recentTx, wallets, goals });
+      if (res.proposal && !settings.ai_confirm_write) {
+        const saved = await insertTransaction(env, res.proposal);
+        return json({ ...res, auto_saved: true, saved_id: saved.id });
+      }
+      return json({ ...res, auto_saved: false });
     }
   }
 
@@ -680,11 +864,15 @@ async function route(request: Request, env: Env): Promise<Response> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    try {
-      return await route(request, env);
-    } catch (err) {
-      console.error("Unhandled worker error:", String(err));
-      return json({ error: "Internal server error" }, 500);
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/") || url.pathname === "/mcp") {
+      try {
+        return await route(request, env);
+      } catch (err) {
+        console.error("Unhandled API error:", String(err));
+        return json({ error: "Internal server error" }, 500);
+      }
     }
+    return new Response("Not found", { status: 404 });
   },
 };

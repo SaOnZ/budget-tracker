@@ -1,12 +1,18 @@
-import { useState, type ChangeEvent } from "react";
+import { useMemo, useState, type ChangeEvent } from "react";
 import { api, ApiError } from "../api.ts";
 import {
   CATEGORIES,
+  INCOME_CATEGORIES,
+  catOf,
   nowMY,
   parseRmToSen,
-  type CategoryId,
+  rm,
+  type AnyCategoryId,
+  type SavingsGoal,
   type SourceId,
+  type Transaction,
   type TransactionInput,
+  type TxType,
   type WalletDef,
   type WalletId,
 } from "../core.ts";
@@ -23,19 +29,29 @@ const SEG_MODES: Array<{ id: "manual" | "receipt" | "text" | "shortcut"; label: 
 
 export function Add({
   initialMode = "manual",
+  initialType = "expense",
+  initialGoalId = null,
   initialDraft = null,
   wallets,
+  goals,
+  recentTransactions,
   inSheet = false,
   onCancel,
   onSaved,
+  onCreateGoal,
   onToast,
 }: {
   initialMode?: "hub" | "receipt" | "text" | "manual" | "confirm";
+  initialType?: TxType;
+  initialGoalId?: string | null;
   initialDraft?: TransactionInput | null;
   wallets: WalletDef[];
+  goals: SavingsGoal[];
+  recentTransactions: Transaction[];
   inSheet?: boolean;
   onCancel: () => void;
   onSaved: (txDate: string, keepOpen?: boolean) => void;
+  onCreateGoal?: () => void;
   onToast: (msg: string) => void;
 }) {
   const now = nowMY();
@@ -44,7 +60,9 @@ export function Add({
     : initialMode === "hub"
     ? "manual"
     : initialMode;
+
   const [mode, setMode] = useState<Mode>(normalizedInitial);
+  const [txType, setTxType] = useState<TxType>(initialDraft?.tx_type ?? initialType);
   const [error, setError] = useState("");
   const [textInput, setTextInput] = useState("");
   const [imageData, setImageData] = useState<string | null>(null);
@@ -55,18 +73,64 @@ export function Add({
     initialDraft ? (initialDraft.amount_sen / 100).toFixed(2) : ""
   );
   const [merchant, setMerchant] = useState(initialDraft?.merchant ?? "");
-  const [wallet, setWallet] = useState<WalletId>(initialDraft?.wallet ?? wallets[0]?.id ?? "mae");
-  const [category, setCategory] = useState<CategoryId>(initialDraft?.category ?? "food");
+  const [wallet, setWallet] = useState<WalletId>(initialDraft?.wallet ?? wallets[0]?.id ?? "rhb");
+  const [toWallet, setToWallet] = useState<WalletId>(
+    initialDraft?.to_wallet ?? wallets.find((w) => w.id !== (initialDraft?.wallet ?? wallets[0]?.id))?.id ?? wallets[0]?.id ?? "tng"
+  );
+  const [goalId, setGoalId] = useState<string | null>(
+    initialDraft?.goal_id ?? initialGoalId ?? goals[0]?.id ?? null
+  );
+  const [category, setCategory] = useState<AnyCategoryId>(
+    initialDraft?.category ?? (initialType === "income" ? "salary" : initialType === "transfer" ? "transfer" : initialType === "savings" ? "savings" : "food")
+  );
+  const [splitOn, setSplitOn] = useState((initialDraft?.reimbursed_sen ?? 0) > 0);
+  const [reimbRm, setReimbRm] = useState(
+    (initialDraft?.reimbursed_sen ?? 0) > 0 ? ((initialDraft?.reimbursed_sen ?? 0) / 100).toFixed(2) : ""
+  );
   const [txDate, setTxDate] = useState(initialDraft?.tx_date ?? now.date);
   const [txTime, setTxTime] = useState(initialDraft?.tx_time ?? now.time);
   const [note, setNote] = useState(initialDraft?.note ?? "");
   const [source, setSource] = useState<SourceId>(initialDraft?.source ?? "manual");
+
+  const recentMerchants = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const t of recentTransactions) {
+      if ((t.tx_type ?? "expense") !== "expense") continue;
+      const m = t.merchant.trim();
+      if (m && !seen.has(m.toLowerCase())) {
+        seen.add(m.toLowerCase());
+        out.push(m);
+        if (out.length >= 6) break;
+      }
+    }
+    return out;
+  }, [recentTransactions]);
+
+  function switchType(next: TxType) {
+    setTxType(next);
+    setError("");
+    if (next === "expense") setCategory("food");
+    else if (next === "income") setCategory("salary");
+    else if (next === "transfer") {
+      setCategory("transfer");
+      if (toWallet === wallet) {
+        const alt = wallets.find((w) => w.id !== wallet);
+        if (alt) setToWallet(alt.id);
+      }
+    } else if (next === "savings") {
+      setCategory("savings");
+      if (!goalId && goals[0]) setGoalId(goals[0].id);
+    }
+  }
 
   function resetFormForNext() {
     const fresh = nowMY();
     setAmountRm("");
     setMerchant("");
     setNote("");
+    setReimbRm("");
+    setSplitOn(false);
     setTextInput("");
     setImageData(null);
     setProvider("");
@@ -77,9 +141,13 @@ export function Add({
   }
 
   function applyDraft(d: TransactionInput, prov: string) {
+    const nextType: TxType = d.tx_type ?? "expense";
+    setTxType(nextType);
     setAmountRm((d.amount_sen / 100).toFixed(2));
     setMerchant(d.merchant);
     setWallet(d.wallet);
+    if (d.to_wallet) setToWallet(d.to_wallet);
+    if (d.goal_id) setGoalId(d.goal_id);
     setCategory(d.category);
     setTxDate(d.tx_date);
     setTxTime(d.tx_time);
@@ -105,7 +173,7 @@ export function Add({
     setError("");
     setMode("busy");
     try {
-      const res = await api.aiExtract(payload);
+      const res = await api.aiExtract({ ...payload, tx_type: txType });
       applyDraft(res.draft, res.provider);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "AI extraction failed");
@@ -125,20 +193,39 @@ export function Add({
       setError("Enter a valid RM amount");
       return;
     }
-    if (!merchant.trim()) {
-      setError("Enter a merchant or description");
+    if (txType === "transfer" && wallet === toWallet) {
+      setError("Pick two different wallets for a transfer");
       return;
     }
+    const reimbursed_sen =
+      txType === "expense" && splitOn && reimbRm.trim()
+        ? Math.min(amount_sen, parseRmToSen(reimbRm))
+        : 0;
+
+    const fromShort = wallets.find((w) => w.id === wallet)?.short ?? wallet.toUpperCase();
+    const toShort = wallets.find((w) => w.id === toWallet)?.short ?? toWallet.toUpperCase();
+    const goalObj = goals.find((g) => g.id === goalId);
+    const resolvedMerchant =
+      merchant.trim() ||
+      (txType === "transfer"
+        ? `${fromShort} → ${toShort}`
+        : txType === "savings"
+        ? goalObj?.name ?? "Savings"
+        : catOf(category, txType).name);
+
     setSaving(true);
     setError("");
     const payload: TransactionInput = {
+      tx_type: txType,
       tx_date: txDate,
       tx_time: txTime,
       amount_sen,
-      reimbursed_sen: 0,
+      reimbursed_sen,
       wallet,
-      category,
-      merchant: merchant.trim(),
+      to_wallet: txType === "transfer" ? toWallet : null,
+      goal_id: txType === "savings" ? goalId : null,
+      category: txType === "transfer" ? "transfer" : txType === "savings" ? "savings" : category,
+      merchant: resolvedMerchant,
       note: note.trim(),
       source,
     };
@@ -153,7 +240,15 @@ export function Add({
 
     try {
       await api.createTx(payload);
-      onToast(`Saved RM ${(amount_sen / 100).toFixed(2)}`);
+      const msg =
+        txType === "income"
+          ? `Saved +${rm(amount_sen)}`
+          : txType === "transfer"
+          ? `Transferred ${rm(amount_sen)}`
+          : txType === "savings"
+          ? `Saved ${rm(amount_sen)} to goal`
+          : `Saved ${rm(amount_sen - reimbursed_sen)}`;
+      onToast(msg);
       onSaved(txDate, keepOpen);
       if (keepOpen) resetFormForNext();
     } catch (err) {
@@ -172,40 +267,43 @@ export function Add({
 
   const segIdx = SEG_MODES.findIndex((m) => m.id === mode);
   const showSegBar = mode !== "busy" && mode !== "confirm";
-
-  const modeBar = showSegBar && (
-    <div
-      className="seg-slide"
-      style={{ gridTemplateColumns: `repeat(${SEG_MODES.length}, 1fr)`, marginBottom: 12 }}
-      role="tablist"
-    >
-      <div
-        className="seg-thumb"
-        style={{
-          width: `calc((100% - 6px) / ${SEG_MODES.length})`,
-          transform: `translateX(${Math.max(0, segIdx) * 100}%)`,
-        }}
-      />
-      {SEG_MODES.map((m) => (
-        <button
-          key={m.id}
-          type="button"
-          role="tab"
-          aria-selected={mode === m.id}
-          className={mode === m.id ? "on" : ""}
-          onClick={() => {
-            setError("");
-            setMode(m.id);
-          }}
-        >
-          {m.label}
-        </button>
-      ))}
-    </div>
-  );
+  const presets = txType === "income" || txType === "savings" ? [100, 300, 500, 1000] : [5, 10, 20, 50];
+  const amtSenPreview = parseRmToSen(amountRm);
+  const selectedGoal = goals.find((g) => g.id === goalId);
 
   const txForm = (
     <div className="stagger-in">
+      <div className="seg-slide" style={{ gridTemplateColumns: "repeat(4, 1fr)", marginBottom: 10 }} role="tablist">
+        <div
+          className="seg-thumb"
+          style={{
+            width: "calc((100% - 6px) / 4)",
+            transform: `translateX(${["expense", "income", "transfer", "savings"].indexOf(txType) * 100}%)`,
+          }}
+        />
+        {(
+          [
+            ["expense", "Expense"],
+            ["income", "Income"],
+            ["transfer", "Transfer"],
+            ["savings", "Savings"],
+          ] as Array<[TxType, string]>
+        ).map(([id, lbl]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={txType === id}
+            className={txType === id ? "on" : ""}
+            onClick={() => switchType(id)}
+          >
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {error && <div className="error-box">{error}</div>}
+
       <div className="card">
         <div className="big-amt-wrap">
           <span className="big-amt-prefix">RM</span>
@@ -222,50 +320,236 @@ export function Add({
           />
         </div>
         <div className="amt-presets">
-          {[5, 10, 20, 50].map((v) => (
+          {presets.map((v) => (
             <button key={v} type="button" onClick={() => addPreset(v)}>
               +RM{v}
             </button>
           ))}
         </div>
 
-        <label htmlFor="f-mer">Merchant / Description</label>
-        <input
-          id="f-mer"
-          value={merchant}
-          onChange={(e) => setMerchant(e.target.value)}
-          placeholder="e.g. Nasi Lemak, Petronas"
-        />
+        {txType === "expense" && (
+          <>
+            {recentMerchants.length > 0 && (
+              <>
+                <label>Recent Merchants</label>
+                <div className="scroll-chips" style={{ paddingTop: 2 }}>
+                  {recentMerchants.map((m) => (
+                    <button key={m} type="button" className="chip" onClick={() => setMerchant(m)}>
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            <label htmlFor="f-mer">Merchant / Description</label>
+            <input
+              id="f-mer"
+              value={merchant}
+              onChange={(e) => setMerchant(e.target.value)}
+              placeholder="e.g. Nasi Lemak, Petronas"
+            />
+            <label>Paid From</label>
+            <div className="chips">
+              {wallets.map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  className={`chip ${wallet === w.id ? "on" : ""}`}
+                  onClick={() => setWallet(w.id)}
+                >
+                  <span className="wdot" style={{ background: w.color }} />
+                  {w.short}
+                </button>
+              ))}
+            </div>
+            <label>Category</label>
+            <div className="cat-grid" role="group" aria-label="Category">
+              {CATEGORIES.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`cat-tile ${category === c.id ? "on" : ""}`}
+                  onClick={() => setCategory(c.id)}
+                >
+                  <span>{c.icon}</span>
+                  {c.name.replace(" & ", "/").split(" ")[0]}
+                </button>
+              ))}
+            </div>
+            <div className="row" style={{ marginTop: 12 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 700 }}>Split bill with friends?</span>
+              <button
+                type="button"
+                className={`toggle ${splitOn ? "on" : ""}`}
+                aria-label="Toggle split bill"
+                onClick={() => setSplitOn((v) => !v)}
+              >
+                <i />
+              </button>
+            </div>
+            {splitOn && (
+              <div className="row" style={{ marginTop: 8, gap: 6 }}>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="Friend's share (RM)"
+                  value={reimbRm}
+                  onChange={(e) => setReimbRm(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn alt sm"
+                  onClick={() => setReimbRm(amtSenPreview > 0 ? (amtSenPreview / 200).toFixed(2) : "")}
+                >
+                  ½
+                </button>
+              </div>
+            )}
+          </>
+        )}
 
-        <label>Wallet</label>
-        <div className="chips">
-          {wallets.map((w) => (
-            <button
-              key={w.id}
-              type="button"
-              className={`chip ${wallet === w.id ? "on" : ""}`}
-              onClick={() => setWallet(w.id)}
-            >
-              <span className="wdot" style={{ background: w.color }} />
-              {w.short}
-            </button>
-          ))}
-        </div>
+        {txType === "income" && (
+          <>
+            <label htmlFor="f-inc-src">Source / Description</label>
+            <input
+              id="f-inc-src"
+              value={merchant}
+              onChange={(e) => setMerchant(e.target.value)}
+              placeholder="e.g. Salary, Freelance, ASB Dividend"
+            />
+            <label>Received Into</label>
+            <div className="chips">
+              {wallets.map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  className={`chip ${wallet === w.id ? "on" : ""}`}
+                  onClick={() => setWallet(w.id)}
+                >
+                  <span className="wdot" style={{ background: w.color }} />
+                  {w.short}
+                </button>
+              ))}
+            </div>
+            <label>Income Type</label>
+            <div className="cat-grid">
+              {INCOME_CATEGORIES.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`cat-tile ${category === c.id ? "on" : ""}`}
+                  onClick={() => setCategory(c.id)}
+                >
+                  <span>{c.icon}</span>
+                  {c.name}
+                </button>
+              ))}
+            </div>
+            <div className="callout inc">Adds to Money In, Net Cash Flow, and wallet balance.</div>
+          </>
+        )}
 
-        <label>Category</label>
-        <div className="cat-grid" role="group" aria-label="Category">
-          {CATEGORIES.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              className={`cat-tile ${category === c.id ? "on" : ""}`}
-              onClick={() => setCategory(c.id)}
-            >
-              <span>{c.icon}</span>
-              {c.name.replace(" & ", "/").split(" ")[0]}
-            </button>
-          ))}
-        </div>
+        {txType === "transfer" && (
+          <>
+            <label>From Wallet</label>
+            <div className="chips">
+              {wallets.map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  className={`chip ${wallet === w.id ? "on" : ""}`}
+                  onClick={() => setWallet(w.id)}
+                >
+                  <span className="wdot" style={{ background: w.color }} />
+                  {w.short}
+                </button>
+              ))}
+            </div>
+            <div style={{ textAlign: "center" }}>
+              <button
+                type="button"
+                className="swap-btn"
+                title="Swap wallets"
+                onClick={() => {
+                  const prevFrom = wallet;
+                  setWallet(toWallet);
+                  setToWallet(prevFrom);
+                }}
+              >
+                ⇅
+              </button>
+            </div>
+            <label style={{ marginTop: 2 }}>To Wallet</label>
+            <div className="chips">
+              {wallets.map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  className={`chip ${toWallet === w.id ? "on" : ""}`}
+                  onClick={() => setToWallet(w.id)}
+                >
+                  <span className="wdot" style={{ background: w.color }} />
+                  {w.short}
+                </button>
+              ))}
+            </div>
+            <div className="callout trf">Neutral transfer — moves balances without distorting spending or income.</div>
+          </>
+        )}
+
+        {txType === "savings" && (
+          <>
+            <label>From Spendable Wallet</label>
+            <div className="chips">
+              {wallets.map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  className={`chip ${wallet === w.id ? "on" : ""}`}
+                  onClick={() => setWallet(w.id)}
+                >
+                  <span className="wdot" style={{ background: w.color }} />
+                  {w.short}
+                </button>
+              ))}
+            </div>
+            <div className="row" style={{ marginTop: 10 }}>
+              <label style={{ margin: 0 }}>To Savings Goal / Tabung</label>
+              {onCreateGoal && (
+                <button type="button" className="link" style={{ fontSize: 12, padding: 0 }} onClick={onCreateGoal}>
+                  + New Goal
+                </button>
+              )}
+            </div>
+            {goals.length === 0 ? (
+              <div className="callout sav">No goals yet — create one in the Savings tab or save untagged.</div>
+            ) : (
+              <div className="cat-grid" style={{ gridTemplateColumns: "1fr 1fr", marginTop: 6 }}>
+                {goals.map((gl) => (
+                  <button
+                    key={gl.id}
+                    type="button"
+                    className={`cat-tile ${goalId === gl.id ? "on" : ""}`}
+                    onClick={() => setGoalId(gl.id)}
+                  >
+                    <span>{gl.icon}</span>
+                    {gl.name}
+                  </button>
+                ))}
+              </div>
+            )}
+            {selectedGoal && (
+              <div className="callout sav">
+                {selectedGoal.icon} {selectedGoal.name}: {rm(selectedGoal.current_sen).replace(".00", "")} →{" "}
+                <b className="num">
+                  {rm(selectedGoal.current_sen + amtSenPreview).replace(".00", "")} (
+                  {Math.min(100, Math.round(((selectedGoal.current_sen + amtSenPreview) / Math.max(1, selectedGoal.target_sen)) * 100))}%)
+                </b>
+              </div>
+            )}
+          </>
+        )}
 
         <div className="grid2">
           <div>
@@ -280,12 +564,25 @@ export function Add({
         <label htmlFor="f-note">Note (optional)</label>
         <input id="f-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional detail" />
       </div>
-      <button className="btn" disabled={saving} onClick={() => void save(false)}>
-        {saving ? "Saving…" : "Save Spending"}
-      </button>
-      <button className="btn alt" disabled={saving} onClick={() => void save(true)}>
-        Save &amp; Add Another
-      </button>
+
+      <div className="sheet-sticky-foot">
+        <div className="row" style={{ gap: 8 }}>
+          <button className="btn alt sm" style={{ padding: "12px 14px" }} disabled={saving} onClick={() => void save(true)}>
+            + Another
+          </button>
+          <button className="btn" style={{ flex: 1, margin: 0 }} disabled={saving} onClick={() => void save(false)}>
+            {saving
+              ? "Saving…"
+              : txType === "income"
+              ? "Save Income"
+              : txType === "transfer"
+              ? "Save Transfer"
+              : txType === "savings"
+              ? "Move to Savings"
+              : "Save Expense"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 
@@ -296,7 +593,36 @@ export function Add({
           ‹ Home
         </button>
       )}
-      {modeBar}
+      {showSegBar && (
+        <div
+          className="seg-slide"
+          style={{ gridTemplateColumns: `repeat(${SEG_MODES.length}, 1fr)`, marginBottom: 10 }}
+          role="tablist"
+        >
+          <div
+            className="seg-thumb"
+            style={{
+              width: `calc((100% - 6px) / ${SEG_MODES.length})`,
+              transform: `translateX(${Math.max(0, segIdx) * 100}%)`,
+            }}
+          />
+          {SEG_MODES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              role="tab"
+              aria-selected={mode === m.id}
+              className={mode === m.id ? "on" : ""}
+              onClick={() => {
+                setError("");
+                setMode(m.id);
+              }}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {mode === "busy" && (
         <div style={{ padding: "56px 0", textAlign: "center" }}>
@@ -304,56 +630,28 @@ export function Add({
           <h2 style={{ textTransform: "none", fontSize: 18, color: "var(--ink)", margin: "0 0 6px" }}>
             AI Extracting Details…
           </h2>
-          <p className="sub">Parsing RM amount, merchant, wallet &amp; category safely.</p>
+          <p className="sub">Parsing amount, merchant, wallet &amp; category safely.</p>
         </div>
       )}
 
       {mode === "receipt" && (
         <div className="stagger-in">
           <p className="sub" style={{ marginBottom: 10 }}>
-            Upload a MAE / TNG / RHB / Bank Islam DuitNow receipt or store receipt.
+            Upload a DuitNow receipt, bank slip, or store receipt (supports RM &amp; foreign currency).
           </p>
-          {error && (
-            <div className="error-box">
-              <div>{error}</div>
-              <button
-                className="btn ghost sm"
-                style={{ marginTop: 8 }}
-                onClick={() => {
-                  setError("");
-                  setSource("manual");
-                  if (textInput.trim()) setMerchant(textInput.trim());
-                  setMode("manual");
-                }}
-              >
-                Fill Manually Instead
-              </button>
-            </div>
-          )}
+          {error && <div className="error-box">{error}</div>}
           <div className="preview-box">
-            {imageData ? (
-              <img src={imageData} alt="Selected receipt" />
-            ) : (
-              <>
-                <div style={{ fontSize: 36 }}>🧾</div>
-                <div className="small">Compressed on your device before sending.</div>
-              </>
-            )}
+            {imageData ? <img src={imageData} alt="Selected receipt" /> : <div style={{ fontSize: 36 }}>🧾</div>}
           </div>
           <label className="btn alt" htmlFor="slip-file" style={{ marginTop: 0 }}>
             {imageData ? "Choose Different Image" : "Take or Choose Photo"}
           </label>
           <input id="slip-file" type="file" accept="image/*" style={{ display: "none" }} onChange={onPickFile} />
           <label htmlFor="slip-note">Extra hint (optional)</label>
-          <input
-            id="slip-note"
-            value={textInput}
-            onChange={(e) => setTextInput(e.target.value)}
-            placeholder="e.g. paid with RHB Bank"
-          />
+          <input id="slip-note" value={textInput} onChange={(e) => setTextInput(e.target.value)} placeholder="e.g. paid with RHB Bank" />
           {imageData && (
             <button className="btn" onClick={() => void runExtract({ image: imageData, text: textInput })}>
-              Extract Expense Details
+              Extract Transaction Details
             </button>
           )}
         </div>
@@ -362,42 +660,23 @@ export function Add({
       {mode === "text" && (
         <div className="stagger-in">
           <p className="sub" style={{ marginBottom: 10 }}>
-            Type or dictate naturally in English or Bahasa Melayu.
+            Type naturally in English or Bahasa Melayu — expense, income, or transfer!
           </p>
-          {error && (
-            <div className="error-box">
-              <div>{error}</div>
-              <button
-                className="btn ghost sm"
-                style={{ marginTop: 8 }}
-                onClick={() => {
-                  setError("");
-                  setSource("manual");
-                  if (textInput.trim()) setMerchant(textInput.trim());
-                  setMode("manual");
-                }}
-              >
-                Fill Manually Instead
-              </button>
-            </div>
-          )}
+          {error && <div className="error-box">{error}</div>}
           <div className="card">
-            <label htmlFor="ai-text" style={{ marginTop: 0 }}>
-              What did you spend on?
-            </label>
             <textarea
               id="ai-text"
               rows={3}
               value={textInput}
               onChange={(e) => setTextInput(e.target.value)}
-              placeholder="e.g. beli nasi campur RM 12.50 pakai MAE"
+              placeholder="e.g. beli nasi campur RM 12.50 pakai RHB"
             />
             <div className="scroll-chips" style={{ marginTop: 8 }}>
               {[
-                "beli nasi campur RM 12.50 pakai MAE",
-                "isi minyak Petron RM 50 rhb bank",
-                "topup toll RM 30 tng",
-                "kopi ais RM 11.90 bank islam",
+                "beli nasi campur RM 12.50 pakai RHB",
+                "isi minyak Petron RM 50 bank islam",
+                "topup TNG RM 100 from RHB",
+                "salary RM 4500 into RHB",
               ].map((ex) => (
                 <button key={ex} type="button" className="chip" onClick={() => setTextInput(ex)}>
                   {ex.slice(0, 22)}…
@@ -405,11 +684,7 @@ export function Add({
               ))}
             </div>
           </div>
-          <button
-            className="btn"
-            disabled={!textInput.trim()}
-            onClick={() => void runExtract({ text: textInput })}
-          >
+          <button className="btn" disabled={!textInput.trim()} onClick={() => void runExtract({ text: textInput })}>
             Parse with AI
           </button>
         </div>
@@ -424,22 +699,15 @@ export function Add({
             </p>
           </div>
           <div className="card tight">
-            <b>2. Bank Push Alerts (Hands-Free!)</b>
+            <b>2. Bank &amp; Wallet Push Alerts (Hands-Free!)</b>
             <p className="small" style={{ marginTop: 4 }}>
-              Automation → Notification (MAE, BIMB, TNG, RHB) → Run <b>DuitLog - Bank Notification Helper</b> with{" "}
-              <code>Input: Notification</code>.
+              Automation → Notification (<b>Wallet</b>, BIMB, TNG, RHB) → Run <b>DuitLog - Bank Notification Helper</b>. Auto-detects Expenses, Income &amp; Reloads while blocking ads silently!
             </p>
           </div>
           <div className="card tight">
-            <b>3. Apple Pay Tap</b>
+            <b>3. Apple Pay NFC Tap</b>
             <p className="small" style={{ marginTop: 4 }}>
-              Automation → Transaction → Run <b>DuitLog - Apple Pay Helper</b> with <code>Input: Transaction</code>.
-            </p>
-          </div>
-          <div className="card tight">
-            <b>4. Share Receipt &amp; Siri Voice</b>
-            <p className="small" style={{ marginTop: 4 }}>
-              Share any screenshot → <b>DuitLog - DuitNow Screenshot</b>, or say &ldquo;Hey Siri, DuitLog Voice Log&rdquo;.
+              Automation → Transaction → Run <b>DuitLog - Apple Pay Helper</b>.
             </p>
           </div>
           <button className="btn alt" onClick={onCancel}>
@@ -448,20 +716,13 @@ export function Add({
         </div>
       )}
 
-      {(mode === "manual" || mode === "confirm") && (
+      {mode === "manual" && txForm}
+
+      {mode === "confirm" && (
         <>
-          {mode === "confirm" && provider && (
-            <div className="notice">
-              {provider === "prefilled"
-                ? "Pre-filled draft — tweak anything below before saving."
-                : (
-                  <>
-                    Extracted via <b>{provider}</b> — check amount, wallet &amp; category before saving.
-                  </>
-                )}
-            </div>
-          )}
-          {error && <div className="error-box">{error}</div>}
+          <div className="notice" style={{ marginBottom: 8 }}>
+            Draft parsed{provider ? ` via ${provider}` : ""}. Review before saving:
+          </div>
           {txForm}
         </>
       )}

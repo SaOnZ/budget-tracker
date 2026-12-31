@@ -18,6 +18,7 @@ export function AiChat({
   aiConfirmWrite,
   onEditProposal,
   onSaved,
+  onOpenSetup,
   onToast,
 }: {
   month: string;
@@ -28,6 +29,7 @@ export function AiChat({
   aiConfirmWrite: boolean;
   onEditProposal: (draft: TransactionInput) => void;
   onSaved: () => void;
+  onOpenSetup: () => void;
   onToast: (msg: string) => void;
 }) {
   const [input, setInput] = useState("");
@@ -86,7 +88,7 @@ export function AiChat({
       onSaved();
       onToast(`Saved ${rm(msg.proposal.amount_sen)}`);
     } catch (err) {
-      onToast(err instanceof ApiError ? err.message : "Could not save expense");
+      onToast(err instanceof ApiError ? err.message : "Could not save entry");
     }
   }
 
@@ -104,26 +106,35 @@ export function AiChat({
   return (
     <div>
       <div className="header" style={{ marginBottom: 4 }}>
-        <h1>AI Assistant</h1>
-        <div className="row-start" style={{ gap: 8 }}>
+        <div>
+          <div className="small" style={{ fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+            Money-Flow AI
+          </div>
+          <h1>AI Assistant</h1>
+        </div>
+        <div className="row-start" style={{ gap: 6 }}>
           <span className="tag src">{aiConfirmWrite ? "Confirm Writes" : "Auto Write"}</span>
           {messages.length > 1 && (
-            <button className="link" style={{ fontSize: 12 }} onClick={onClearChat}>
+            <button className="link" style={{ fontSize: 12, padding: 0 }} onClick={onClearChat}>
               Clear
             </button>
           )}
+          <button className="icon-btn" aria-label="Setup & Security" onClick={onOpenSetup}>
+            ⚙️
+          </button>
         </div>
       </div>
       <p className="small" style={{ marginBottom: 8 }}>
         No raw SQL &amp; no bank numbers are ever sent to AI providers.
       </p>
 
-      <div className="scroll-chips" style={{ marginBottom: 4 }}>
+      <div className="scroll-chips" style={{ marginBottom: 6 }}>
         {[
-          "How much on Food & Drinks this month?",
-          "Which wallet do I spend most from?",
-          "Am I on track for my budget?",
-          "Log RM 16.50 kopi at Zus using MAE",
+          "How much did I save this month?",
+          "What's my net worth?",
+          "Transfer RM 200 RHB to TNG",
+          "Save RM 500 to Emergency Fund",
+          "Log RM 16.50 kopi at Zus using RHB",
         ].map((prompt) => (
           <button key={prompt} className="chip" disabled={busy} onClick={() => void send(prompt)}>
             {prompt.length > 26 ? prompt.slice(0, 24) + "…" : prompt}
@@ -147,14 +158,17 @@ export function AiChat({
                     ? "✓ Saved to Ledger"
                     : m.proposal.status === "cancelled"
                     ? "Cancelled"
-                    : "Proposed AI Write (Confirm)"}
+                    : `Proposed ${(m.proposal.tx_type ?? "expense").toUpperCase()} (Confirm)`}
                 </div>
                 <div>
                   <b>{m.proposal.merchant}</b> — <b className="num">{rm(m.proposal.amount_sen)}</b>
                 </div>
                 <div className="small">
-                  {catOf(m.proposal.category).icon} {catOf(m.proposal.category).name} •{" "}
-                  {walletOf(m.proposal.wallet, wallets).name} • {m.proposal.tx_date}
+                  {catOf(m.proposal.category, m.proposal.tx_type).icon}{" "}
+                  {catOf(m.proposal.category, m.proposal.tx_type).name} •{" "}
+                  {walletOf(m.proposal.wallet, wallets).short}
+                  {m.proposal.to_wallet ? ` → ${walletOf(m.proposal.to_wallet, wallets).short}` : ""} •{" "}
+                  {m.proposal.tx_date}
                 </div>
                 {m.proposal.status === "pending" && (
                   <div className="row" style={{ marginTop: 8, gap: 6 }}>
@@ -185,7 +199,7 @@ export function AiChat({
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask about spending or log an expense…"
+          placeholder="Ask net worth, cash flow, or log RM…"
         />
         <button className="btn" type="submit" disabled={busy || !input.trim()}>
           Send
