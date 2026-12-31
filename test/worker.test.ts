@@ -423,10 +423,59 @@ describe("write-only webhooks & deduplication", () => {
     expect(rhbNotif).toMatchObject({ ok: true, duplicate: true, saved: false });
     expect("summary" in rhbNotif).toBe(false);
 
+    // Apple Wallet in-app purchase alert (e.g. ZUS Coffee) -> logged cleanly & dedups against NFC tap
+    const walletNotif: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        {
+          app: "Wallet",
+          title: "RHB Bank Debit",
+          body: "RM 12.90 at ZUS Coffee",
+          timestamp: "2026-12-24T16:10:00+08:00",
+        },
+        auth,
+        ""
+      )
+    ).json();
+    expect(walletNotif).toMatchObject({ ok: true, ignored: false, saved: true, duplicate: false });
+    expect(walletNotif.summary).toContain("RM 12.90");
+    expect(walletNotif.summary).toContain("ZUS Coffee");
+
+    const walletTapDup: any = await (
+      await req(
+        "/api/webhook/apple-pay",
+        "POST",
+        {
+          amount: "12.90",
+          merchant: "ZUS Coffee",
+          card_or_pass: "RHB Bank Debit",
+          timestamp: "2026-12-24T16:11:00+08:00",
+        },
+        auth,
+        ""
+      )
+    ).json();
+    expect(walletTapDup).toMatchObject({ ok: true, duplicate: true, saved: false });
+    expect("summary" in walletTapDup).toBe(false);
+
+    const declined: any = await (
+      await req(
+        "/api/webhook/notification",
+        "POST",
+        { app: "Wallet", title: "ZUS Coffee", body: "RM 12.90 Declined" },
+        auth,
+        ""
+      )
+    ).json();
+    expect(declined).toMatchObject({ ok: true, ignored: true, saved: false });
+    expect("summary" in declined).toBe(false);
+
     const list: any = await (await req("/api/transactions?month=2026-12")).json();
-    expect(list).toHaveLength(3);
+    expect(list).toHaveLength(4);
     expect(list.some((t: any) => t.source === "notification" && t.wallet === "mae")).toBe(true);
     expect(list.some((t: any) => t.source === "notification" && t.wallet === "tng" && t.amount_sen === 1250)).toBe(true);
+    expect(list.some((t: any) => t.source === "notification" && t.wallet === "rhb" && t.category === "food" && t.amount_sen === 1290)).toBe(true);
   });
 });
 

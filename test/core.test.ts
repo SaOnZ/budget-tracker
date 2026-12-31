@@ -94,8 +94,12 @@ describe("PII stripping & Malaysian parsers", () => {
     expect(isLikelySpendingNotification("Bank Islam: Payment of RM 98.00 successful").ok).toBe(true);
     expect(isLikelySpendingNotification("RHB Debit Card ending 1234 used at ZUS COFFEE for RM 14.50 approved").ok).toBe(true);
     expect(isLikelySpendingNotification("Pembayaran berjaya RM 32.00 di PETRONAS").ok).toBe(true);
+    expect(isLikelySpendingNotification("Wallet\nZUS Coffee\nRM 12.90").ok).toBe(true);
+    expect(isLikelySpendingNotification("Wallet\nRHB Bank Debit\nRM 12.90 at ZUS Coffee").ok).toBe(true);
 
     expect(isLikelySpendingNotification("Your OTP for RM 50.00 is 123456").ok).toBe(false);
+    expect(isLikelySpendingNotification("Wallet\nZUS Coffee\nRM 12.90 Declined").ok).toBe(false);
+    expect(isLikelySpendingNotification("RHB: Payment of RM 18.00 unsuccessful due to insufficient balance").ok).toBe(false);
     expect(isLikelySpendingNotification("Win up to RM 10,000 cashback this weekend!").ok).toBe(false);
     expect(isLikelySpendingNotification("Earn 500 reward points when you spend RM 50").ok).toBe(false);
     expect(isLikelySpendingNotification("You received RM 50.00 from Ali").ok).toBe(false);
@@ -220,6 +224,29 @@ describe("PII stripping & Malaysian parsers", () => {
       amount_sen: 1250,
       wallet: "tng",
       merchant: "Restoran Ali Maju",
+      category: "food",
+    });
+
+    const walletInline = parseExpenseText("Wallet\nRHB Bank Debit\nRM 12.90 at ZUS Coffee", {
+      date: "2026-12-31",
+      time: "11:10",
+      month: "2026-12",
+    });
+    expect(walletInline).toMatchObject({
+      amount_sen: 1290,
+      wallet: "rhb",
+      merchant: "ZUS Coffee",
+      category: "food",
+    });
+
+    const walletPlain = parseExpenseText("Wallet\nZUS Coffee\nRM 12.90", {
+      date: "2026-12-31",
+      time: "11:10",
+      month: "2026-12",
+    });
+    expect(walletPlain).toMatchObject({
+      amount_sen: 1290,
+      merchant: "ZUS Coffee",
       category: "food",
     });
 
